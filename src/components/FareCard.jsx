@@ -224,4 +224,3 @@ export default function FareCard({
     </div>
   )
 }
-
