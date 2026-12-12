@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import {
   MapContainer,
@@ -7,10 +7,15 @@ import {
   Popup,
   TileLayer,
   useMap,
+  useMapEvents,
 } from 'react-leaflet'
+import { Crosshair, Loader2 } from 'lucide-react'
 
 const DEFAULT_CENTER = [28.6517, 77.429]
 const DEFAULT_ZOOM = 13
+const SINGLE_POINT_ZOOM = 14
+const MAX_FIT_ZOOM = 15
+const COMPACT_BREAKPOINT_PX = 480
 
 const pickupIcon = L.divIcon({
   className: 'blitzee-marker',
@@ -74,43 +79,103 @@ function hasCoords(point) {
   )
 }
 
-function FitBounds({ pickup, drop, routeCoords }) {
-  const map = useMap()
+/** Every valid point the map should frame, route first so it wins the fit. */
+function collectBoundsPoints(pickup, drop, routeCoords, driverPos) {
+  const points = []
 
-  const pickupLat = hasCoords(pickup) ? Number(pickup.lat) : null
-  const pickupLng = hasCoords(pickup) ? Number(pickup.lng) : null
-  const dropLat = hasCoords(drop) ? Number(drop.lat) : null
-  const dropLng = hasCoords(drop) ? Number(drop.lng) : null
-
-  useEffect(() => {
-    const points = []
-
-    if (Array.isArray(routeCoords) && routeCoords.length > 0) {
-      for (const coord of routeCoords) {
-        if (
-          Array.isArray(coord) &&
-          Number.isFinite(coord[0]) &&
-          Number.isFinite(coord[1])
-        ) {
-          points.push([coord[0], coord[1]])
-        }
+  if (Array.isArray(routeCoords)) {
+    for (const coord of routeCoords) {
+      if (
+        Array.isArray(coord) &&
+        Number.isFinite(coord[0]) &&
+        Number.isFinite(coord[1])
+      ) {
+        points.push([coord[0], coord[1]])
       }
     }
+  }
 
-    if (pickupLat !== null && pickupLng !== null) {
-      points.push([pickupLat, pickupLng])
+  for (const point of [pickup, drop, driverPos]) {
+    if (hasCoords(point)) {
+      points.push([Number(point.lat), Number(point.lng)])
     }
-    if (dropLat !== null && dropLng !== null) {
-      points.push([dropLat, dropLng])
-    }
+  }
+
+  return points
+}
+
+/** Tighter framing on phones so pins never sit under the rounded edge. */
+function fitPadding(map) {
+  const width = map?.getSize?.().x ?? COMPACT_BREAKPOINT_PX
+  return width < COMPACT_BREAKPOINT_PX ? [28, 28] : [48, 48]
+}
+
+function FitBounds({ pickup, drop, driverPos, routeCoords }) {
+  const map = useMap()
+  // A primitive signature keeps the effect from firing on every parent render.
+  const signature = JSON.stringify(
+    collectBoundsPoints(pickup, drop, routeCoords, driverPos),
+  )
+
+  useEffect(() => {
+    const points = JSON.parse(signature)
 
     if (points.length >= 2) {
       const bounds = L.latLngBounds(points)
-      map.fitBounds(bounds, { padding: [44, 44], maxZoom: 15, animate: true })
+      map.fitBounds(bounds, {
+        padding: fitPadding(map),
+        maxZoom: MAX_FIT_ZOOM,
+        animate: true,
+      })
     } else if (points.length === 1) {
-      map.setView(points[0], 14, { animate: true })
+      map.setView(points[0], SINGLE_POINT_ZOOM, { animate: true })
     }
-  }, [map, pickupLat, pickupLng, dropLat, dropLng, routeCoords])
+  }, [map, signature])
+
+  return null
+}
+
+/**
+ * Leaflet caches its own size, so a map inside a flex/grid column or one that
+ * gets resized by a breakpoint needs an explicit invalidateSize().
+ */
+function MapResizer() {
+  const map = useMap()
+
+  useEffect(() => {
+    const container = map.getContainer()
+    const refresh = () => map.invalidateSize({ animate: false })
+
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(refresh)
+    observer?.observe(container)
+
+    window.addEventListener('resize', refresh)
+    window.addEventListener('orientationchange', refresh)
+    const settleTimer = setTimeout(refresh, 250)
+
+    return () => {
+      clearTimeout(settleTimer)
+      observer?.disconnect()
+      window.removeEventListener('resize', refresh)
+      window.removeEventListener('orientationchange', refresh)
+    }
+  }, [map])
+
+  return null
+}
+
+function MapClickHandler({ onPick }) {
+  useMapEvents({
+    click(event) {
+      onPick?.({
+        lat: Number(event.latlng.lat),
+        lng: Number(event.latlng.lng),
+      })
+    },
+  })
 
   return null
 }
@@ -121,31 +186,73 @@ export default function LiveMap({
   driverPos = null,
   routeCoords = [],
   isOffRoute = false,
+  isRouting = false,
+  onMapPick = null,
+  heightClass = 'h-[340px] sm:h-[420px] lg:h-[560px]',
+  className = '',
 }) {
+  const mapRef = useRef(null)
+  const [isReady, setIsReady] = useState(false)
+
   const validPickup = hasCoords(pickup)
   const validDrop = hasCoords(drop)
   const validDriver = hasCoords(driverPos)
 
+  function handleRecenter() {
+    const map = mapRef.current
+    if (!map) return
+
+    const points = collectBoundsPoints(pickup, drop, routeCoords, driverPos)
+    if (points.length >= 2) {
+      map.fitBounds(L.latLngBounds(points), {
+        padding: fitPadding(map),
+        maxZoom: MAX_FIT_ZOOM,
+        animate: true,
+      })
+    } else if (points.length === 1) {
+      map.setView(points[0], SINGLE_POINT_ZOOM, { animate: true })
+    }
+  }
+
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 shadow-sm">
+    <div
+      className={`relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 shadow-sm ${className}`}
+    >
       {isOffRoute && (
         <div className="pointer-events-none absolute top-3 right-3 z-[400] rounded-full border border-red-300 bg-red-600/95 px-3 py-1 text-xs font-semibold text-white shadow">
           Off-Route Detour Detected
         </div>
       )}
 
+      {isRouting && (
+        <div className="pointer-events-none absolute top-3 left-3 z-[400] flex items-center gap-1.5 rounded-full border border-slate-200 bg-white/95 px-3 py-1 text-xs font-semibold text-slate-700 shadow">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          Finding route…
+        </div>
+      )}
+
       <MapContainer
+        ref={mapRef}
         center={DEFAULT_CENTER}
         zoom={DEFAULT_ZOOM}
-        className="z-0 h-[420px] w-full md:h-[560px]"
+        className={`z-0 min-h-[280px] w-full ${heightClass}`}
         scrollWheelZoom
+        whenReady={() => setIsReady(true)}
       >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        <FitBounds pickup={pickup} drop={drop} routeCoords={routeCoords} />
+        <MapResizer />
+        {onMapPick && <MapClickHandler onPick={onMapPick} />}
+
+        <FitBounds
+          pickup={pickup}
+          drop={drop}
+          driverPos={driverPos}
+          routeCoords={routeCoords}
+        />
 
         {Array.isArray(routeCoords) && routeCoords.length > 1 && (
           <Polyline
@@ -214,6 +321,23 @@ export default function LiveMap({
           </Marker>
         )}
       </MapContainer>
+
+      <div className="pointer-events-none absolute right-3 bottom-3 z-[500] flex flex-col items-end gap-2">
+        {onMapPick && (
+          <span className="rounded-full bg-slate-900/85 px-2.5 py-1 text-[11px] font-medium text-white shadow">
+            Tap the map to drop a pin
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={handleRecenter}
+          disabled={!isReady}
+          title="Re-centre map on this trip"
+          className="pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow transition hover:bg-slate-50 disabled:opacity-40"
+        >
+          <Crosshair className="h-4 w-4" />
+        </button>
+      </div>
     </div>
   )
 }

@@ -4,6 +4,7 @@ import {
   Car,
   CheckCircle2,
   KeyRound,
+  LocateFixed,
   MapPin,
   Navigation,
   Play,
@@ -13,6 +14,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import LiveMap from '../components/LiveMap.jsx'
+import { getCurrentPosition } from '../lib/geo.js'
 import { getRoute } from '../lib/routing.js'
 import { supabase } from '../lib/supabase.js'
 
@@ -461,6 +463,33 @@ export default function Driver() {
     setActionBusy(false)
   }
 
+  async function handlePushLiveLocation() {
+    if (!activeRide || actionBusy) return
+    setActionBusy(true)
+    setErrorMsg('')
+
+    const coords = await getCurrentPosition()
+    if (!coords) {
+      setErrorMsg(
+        'Could not read your GPS position. Allow location access and try again.',
+      )
+      setActionBusy(false)
+      return
+    }
+
+    const { data, error } = await supabase
+      .from('rides')
+      .update({ driver_lat: coords.lat, driver_lng: coords.lng })
+      .eq('id', activeRide.id)
+      .select()
+      .single()
+
+    if (error) setErrorMsg(error.message)
+    else if (data) setActiveRide(data)
+
+    setActionBusy(false)
+  }
+
   async function handleCompleteTrip() {
     if (!activeRide || !selectedDriver || actionBusy) return
     setActionBusy(true)
@@ -737,6 +766,16 @@ export default function Driver() {
                         Simulate Driving Along Route
                       </>
                     )}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handlePushLiveLocation}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <LocateFixed className="h-4 w-4" />
+                    Update my live location
                   </button>
 
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
