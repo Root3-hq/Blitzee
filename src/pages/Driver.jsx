@@ -1,10 +1,916 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Car,
+  CheckCircle2,
+  KeyRound,
+  MapPin,
+  Navigation,
+  Play,
+  ShieldAlert,
+  Square,
+  Users,
+  XCircle,
+} from 'lucide-react'
+import LiveMap from '../components/LiveMap.jsx'
+import { getRoute } from '../lib/routing.js'
+import { supabase } from '../lib/supabase.js'
+
+function getReliabilityBadgeClass(score) {
+  if (score >= 95) {
+    return 'border-emerald-200 bg-emerald-50 text-emerald-700'
+  }
+  if (score >= 85) {
+    return 'border-amber-200 bg-amber-50 text-amber-700'
+  }
+  return 'border-red-200 bg-red-50 text-red-700'
+}
+
 export default function Driver() {
+  const [drivers, setDrivers] = useState([])
+  const [selectedDriverId, setSelectedDriverId] = useState('')
+  const [requestedRides, setRequestedRides] = useState([])
+  const [activeRide, setActiveRide] = useState(null)
+  const [routeCoords, setRouteCoords] = useState([])
+  const [pinInput, setPinInput] = useState('')
+  const [pinError, setPinError] = useState('')
+  const [confirmCancel, setConfirmCancel] = useState(false)
+  const [isSimulating, setIsSimulating] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+
+  const simIntervalRef = useRef(null)
+  const simIndexRef = useRef(0)
+
+  const selectedDriver =
+    drivers.find((d) => d.id === selectedDriverId) || drivers[0] || null
+
+  function stopSimulation() {
+    if (simIntervalRef.current) {
+      clearInterval(simIntervalRef.current)
+      simIntervalRef.current = null
+    }
+    setIsSimulating(false)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (simIntervalRef.current) {
+        clearInterval(simIntervalRef.current)
+      }
+    }
+  }, [])
+
+  // Initial load of drivers and requested rides
+  useEffect(() => {
+    let ignore = false
+
+    async function loadInitialData() {
+      setLoading(true)
+      setErrorMsg('')
+
+      const [driversRes, ridesRes] = await Promise.all([
+        supabase.from('drivers').select('*').order('name'),
+        supabase
+          .from('rides')
+          .select('*')
+          .eq('status', 'requested')
+          .order('created_at', { ascending: false }),
+      ])
+
+      if (ignore) return
+
+      if (driversRes.error) {
+        setErrorMsg(driversRes.error.message)
+      } else {
+        const list = driversRes.data || []
+        setDrivers(list)
+        if (list.length > 0) {
+          setSelectedDriverId((prev) => prev || list[0].id)
+        }
+      }
+
+      if (ridesRes.error) {
+        setErrorMsg(ridesRes.error.message)
+      } else {
+        setRequestedRides(ridesRes.data || [])
+      }
+
+      setLoading(false)
+    }
+
+    loadInitialData()
+
+    return () => {
+      ignore = true
+    }
+  }, [])
+
+  // Restore any active accepted/in_progress ride when switching driver profile
+  useEffect(() => {
+    if (!selectedDriverId) return
+    let ignore = false
+
+    async function loadDriverActiveRide() {
+      const { data } = await supabase
+        .from('rides')
+        .select('*')
+        .eq('driver_id', selectedDriverId)
+        .in('status', ['accepted', 'in_progress'])
+        .order('created_at', { ascending: false })
+        .limit(1)
+
+      if (ignore) return
+      const current = data?.[0] || null
+      setActiveRide(current)
+      setPinInput('')
+      setPinError('')
+      setConfirmCancel(false)
+      stopSimulation()
+      simIndexRef.current = 0
+    }
+
+    loadDriverActiveRide()
+
+    return () => {
+      ignore = true
+    }
+  }, [selectedDriverId])
+
+  // Real-time subscription to rides table for incoming requests and active ride sync
+  useEffect(() => {
+    const activeId = activeRide?.id
+
+    const channel = supabase
+      .channel('driver-rides-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'rides' },
+        (payload) => {
+          const updated = payload.new
+          const old = payload.old
+
+          if (payload.eventType === 'INSERT' && updated) {
+            if (updated.status === 'requested') {
+              setRequestedRides((prev) => {
+                if (prev.some((r) => r.id === updated.id)) return prev
+                return [updated, ...prev]
+              })
+            }
+            return
+          }
+
+          if (payload.eventType === 'UPDATE' && updated) {
+            setRequestedRides((prev) => {
+              const without = prev.filter((r) => r.id !== updated.id)
+              if (updated.status === 'requested') {
+                return [updated, ...without]
+              }
+              return without
+            })
+
+            if (activeId && updated.id === activeId) {
+              setActiveRide(updated)
+              if (
+                updated.status === 'completed' ||
+                updated.status === 'cancelled'
+              ) {
+                stopSimulation()
+              }
+            }
+            return
+          }
+
+          if (payload.eventType === 'DELETE' && old) {
+            setRequestedRides((prev) => prev.filter((r) => r.id !== old.id))
+            if (activeId && old.id === activeId) {
+              setActiveRide(null)
+              stopSimulation()
+            }
+          }
+        },
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [activeRide?.id])
+
+  const activeRideId = activeRide?.id ?? null
+  const activePickupLat = activeRide?.pickup_lat ?? null
+  const activePickupLng = activeRide?.pickup_lng ?? null
+  const activeDropLat = activeRide?.drop_lat ?? null
+  const activeDropLng = activeRide?.drop_lng ?? null
+
+  // Fetch OSRM route whenever activeRide changes or is selected
+  useEffect(() => {
+    let ignore = false
+
+    async function loadRoute() {
+      if (
+        !activeRideId ||
+        activePickupLat === null ||
+        activePickupLng === null ||
+        activeDropLat === null ||
+        activeDropLng === null
+      ) {
+        setRouteCoords([])
+        return
+      }
+
+      const route = await getRoute(
+        { lat: activePickupLat, lng: activePickupLng },
+        { lat: activeDropLat, lng: activeDropLng },
+      )
+
+      if (!ignore) {
+        setRouteCoords(route.coords)
+      }
+    }
+
+    loadRoute()
+
+    return () => {
+      ignore = true
+    }
+  }, [
+    activeRideId,
+    activePickupLat,
+    activePickupLng,
+    activeDropLat,
+    activeDropLng,
+  ])
+
+  async function handleAcceptRide(ride) {
+    if (!selectedDriver || actionBusy) return
+    setActionBusy(true)
+    setErrorMsg('')
+
+    const { data, error } = await supabase
+      .from('rides')
+      .update({
+        status: 'accepted',
+        driver_id: selectedDriver.id,
+        driver_lat: ride.pickup_lat,
+        driver_lng: ride.pickup_lng,
+      })
+      .eq('id', ride.id)
+      .eq('status', 'requested')
+      .select()
+      .single()
+
+    if (error || !data) {
+      setErrorMsg(
+        error?.message || 'Ride was already accepted or cancelled by the rider.',
+      )
+    } else {
+      setActiveRide(data)
+      setRequestedRides((prev) => prev.filter((r) => r.id !== ride.id))
+      setPinInput('')
+      setPinError('')
+      setConfirmCancel(false)
+      simIndexRef.current = 0
+    }
+
+    setActionBusy(false)
+  }
+
+  async function handleVerifyPin(event) {
+    event.preventDefault()
+    if (!activeRide || actionBusy) return
+
+    if (pinInput.trim() !== String(activeRide.pin).trim()) {
+      setPinError('Incorrect 4-digit PIN. Ask the rider to verify their PIN.')
+      return
+    }
+
+    setPinError('')
+    setActionBusy(true)
+
+    const { data, error } = await supabase
+      .from('rides')
+      .update({
+        status: 'in_progress',
+        driver_lat: activeRide.driver_lat ?? activeRide.pickup_lat,
+        driver_lng: activeRide.driver_lng ?? activeRide.pickup_lng,
+      })
+      .eq('id', activeRide.id)
+      .select()
+      .single()
+
+    if (error) {
+      setErrorMsg(error.message)
+    } else if (data) {
+      setActiveRide(data)
+    }
+
+    setActionBusy(false)
+  }
+
+  async function handleCancelAfterAccept() {
+    if (!activeRide || !selectedDriver || actionBusy) return
+    setActionBusy(true)
+    setErrorMsg('')
+    stopSimulation()
+
+    const nextScore = Math.max(0, selectedDriver.reliability_score - 5)
+    const nextCancellations = selectedDriver.cancellations + 1
+
+    const [rideRes, driverRes] = await Promise.all([
+      supabase
+        .from('rides')
+        .update({
+          status: 'cancelled',
+          cancel_reason: 'Driver cancelled after accept',
+        })
+        .eq('id', activeRide.id)
+        .select()
+        .single(),
+      supabase
+        .from('drivers')
+        .update({
+          reliability_score: nextScore,
+          cancellations: nextCancellations,
+        })
+        .eq('id', selectedDriver.id)
+        .select()
+        .single(),
+    ])
+
+    if (rideRes.error) {
+      setErrorMsg(rideRes.error.message)
+    } else {
+      setActiveRide(rideRes.data)
+    }
+
+    if (!driverRes.error && driverRes.data) {
+      setDrivers((prev) =>
+        prev.map((d) => (d.id === driverRes.data.id ? driverRes.data : d)),
+      )
+    }
+
+    setConfirmCancel(false)
+    setActionBusy(false)
+  }
+
+  function handleToggleDriveSimulation() {
+    if (!activeRide || activeRide.status !== 'in_progress') return
+
+    if (isSimulating) {
+      stopSimulation()
+      return
+    }
+
+    if (!routeCoords || routeCoords.length === 0) {
+      setErrorMsg('Route coordinates are still loading. Try again in a moment.')
+      return
+    }
+
+    setErrorMsg('')
+    setIsSimulating(true)
+
+    const stepSize = Math.max(1, Math.floor(routeCoords.length / 24))
+    const rideId = activeRide.id
+
+    simIntervalRef.current = setInterval(async () => {
+      const nextIndex = Math.min(
+        routeCoords.length - 1,
+        simIndexRef.current + stepSize,
+      )
+      simIndexRef.current = nextIndex
+      const [lat, lng] = routeCoords[nextIndex]
+
+      setActiveRide((prev) =>
+        prev && prev.id === rideId
+          ? { ...prev, driver_lat: lat, driver_lng: lng }
+          : prev,
+      )
+
+      await supabase
+        .from('rides')
+        .update({ driver_lat: lat, driver_lng: lng })
+        .eq('id', rideId)
+
+      if (nextIndex >= routeCoords.length - 1) {
+        stopSimulation()
+      }
+    }, 1200)
+  }
+
+  async function handleToggleOffRouteDemo() {
+    if (!activeRide || activeRide.status !== 'in_progress' || actionBusy) return
+    setActionBusy(true)
+    setErrorMsg('')
+
+    const currentlyOffRoute = Boolean(activeRide.off_route_alert)
+
+    if (!currentlyOffRoute) {
+      stopSimulation()
+      const baseLat = activeRide.driver_lat ?? activeRide.pickup_lat
+      const baseLng = activeRide.driver_lng ?? activeRide.pickup_lng
+      const offLat = Number((baseLat + 0.008).toFixed(6))
+      const offLng = Number((baseLng + 0.008).toFixed(6))
+
+      const [rideRes, alertRes] = await Promise.all([
+        supabase
+          .from('rides')
+          .update({
+            driver_lat: offLat,
+            driver_lng: offLng,
+            off_route_alert: true,
+          })
+          .eq('id', activeRide.id)
+          .select()
+          .single(),
+        supabase.from('safety_alerts').insert({
+          ride_id: activeRide.id,
+          alert_type: 'off_route',
+          lat: offLat,
+          lng: offLng,
+          message:
+            'Route deviation detected: driver moved +0.008 deg off verified OSRM path.',
+        }),
+      ])
+
+      if (rideRes.error) setErrorMsg(rideRes.error.message)
+      else if (rideRes.data) setActiveRide(rideRes.data)
+
+      if (alertRes.error) setErrorMsg(alertRes.error.message)
+    } else {
+      const safePoint =
+        routeCoords[simIndexRef.current] ||
+        [activeRide.pickup_lat, activeRide.pickup_lng]
+
+      const { data, error } = await supabase
+        .from('rides')
+        .update({
+          driver_lat: safePoint[0],
+          driver_lng: safePoint[1],
+          off_route_alert: false,
+        })
+        .eq('id', activeRide.id)
+        .select()
+        .single()
+
+      if (error) setErrorMsg(error.message)
+      else if (data) setActiveRide(data)
+    }
+
+    setActionBusy(false)
+  }
+
+  async function handleCompleteTrip() {
+    if (!activeRide || !selectedDriver || actionBusy) return
+    setActionBusy(true)
+    setErrorMsg('')
+    stopSimulation()
+
+    const [rideRes, driverRes] = await Promise.all([
+      supabase
+        .from('rides')
+        .update({
+          status: 'completed',
+          driver_lat: activeRide.drop_lat,
+          driver_lng: activeRide.drop_lng,
+          off_route_alert: false,
+        })
+        .eq('id', activeRide.id)
+        .select()
+        .single(),
+      supabase
+        .from('drivers')
+        .update({
+          total_rides: selectedDriver.total_rides + 1,
+        })
+        .eq('id', selectedDriver.id)
+        .select()
+        .single(),
+    ])
+
+    if (rideRes.error) setErrorMsg(rideRes.error.message)
+    else if (rideRes.data) setActiveRide(rideRes.data)
+
+    if (!driverRes.error && driverRes.data) {
+      setDrivers((prev) =>
+        prev.map((d) => (d.id === driverRes.data.id ? driverRes.data : d)),
+      )
+    }
+
+    setActionBusy(false)
+  }
+
+  const mapPickup = activeRide
+    ? {
+        lat: activeRide.pickup_lat,
+        lng: activeRide.pickup_lng,
+        name: activeRide.pickup_name,
+      }
+    : requestedRides[0]
+      ? {
+          lat: requestedRides[0].pickup_lat,
+          lng: requestedRides[0].pickup_lng,
+          name: requestedRides[0].pickup_name,
+        }
+      : null
+
+  const mapDrop = activeRide
+    ? {
+        lat: activeRide.drop_lat,
+        lng: activeRide.drop_lng,
+        name: activeRide.drop_name,
+      }
+    : requestedRides[0]
+      ? {
+          lat: requestedRides[0].drop_lat,
+          lng: requestedRides[0].drop_lng,
+          name: requestedRides[0].drop_name,
+        }
+      : null
+
+  const mapDriverPos =
+    activeRide?.driver_lat != null && activeRide?.driver_lng != null
+      ? { lat: activeRide.driver_lat, lng: activeRide.driver_lng }
+      : null
+
   return (
-    <section className="flex flex-col gap-4">
-      <h1 className="text-2xl font-bold">Driver console</h1>
-      <div className="rounded-2xl border border-slate-200 bg-white p-6 text-slate-600 shadow-sm">
-        Incoming ride requests will appear here once driver features are wired
-        up.
+    <section className="flex flex-col gap-6">
+      {/* Top Driver Profile Selector */}
+      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:flex-row md:items-center">
+        <div>
+          <p className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
+            Driver Partner Console
+          </p>
+          <h1 className="mt-0.5 text-2xl font-bold text-slate-900">
+            Zero-Cancellation Driver Dashboard
+          </h1>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="driver-select"
+              className="text-xs font-semibold text-slate-600"
+            >
+              Active Driver:
+            </label>
+            <select
+              id="driver-select"
+              value={selectedDriverId}
+              onChange={(e) => setSelectedDriverId(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900"
+            >
+              {drivers.map((driver) => (
+                <option key={driver.id} value={driver.id}>
+                  {driver.name} ({driver.vehicle_type.toUpperCase()})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {selectedDriver && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700">
+                <Car className="h-3.5 w-3.5 text-slate-500" />
+                {selectedDriver.vehicle_number}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold ${getReliabilityBadgeClass(
+                  selectedDriver.reliability_score,
+                )}`}
+              >
+                Reliability: {selectedDriver.reliability_score}%
+              </span>
+              <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600">
+                Cancels: {selectedDriver.cancellations}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Main Two-Column Grid */}
+      <div className="grid gap-6 lg:grid-cols-[420px_1fr]">
+        {/* Left Panel: Active Ride OR Incoming Queue */}
+        <div className="flex flex-col gap-4">
+          {activeRide ? (
+            <div className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wider text-slate-500 uppercase">
+                  Active Ride
+                </span>
+                <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-semibold text-white uppercase">
+                  {activeRide.status.replace('_', ' ')}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm">
+                <p className="font-semibold text-slate-900">
+                  Rider: {activeRide.rider_name}
+                </p>
+                <div className="mt-2 space-y-1.5 text-xs text-slate-700">
+                  <p className="flex items-start gap-2">
+                    <span className="mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full bg-emerald-500" />
+                    <span>
+                      <strong>Pickup:</strong> {activeRide.pickup_name}
+                    </span>
+                  </p>
+                  <p className="flex items-start gap-2">
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-red-500" />
+                    <span>
+                      <strong>Drop:</strong> {activeRide.drop_name}
+                    </span>
+                  </p>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-xs font-semibold">
+                  <span className="text-slate-600">
+                    {activeRide.distance_km} km •{' '}
+                    {activeRide.vehicle_type.toUpperCase()}
+                  </span>
+                  <span className="text-base font-bold text-emerald-700">
+                    Guaranteed ₹{activeRide.total_fare}
+                  </span>
+                </div>
+              </div>
+
+              {/* Status: accepted -> PIN verification & cancel penalty */}
+              {activeRide.status === 'accepted' && (
+                <div className="flex flex-col gap-3">
+                  <form onSubmit={handleVerifyPin} className="space-y-2.5">
+                    <label
+                      htmlFor="ride-pin"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700"
+                    >
+                      <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                      Enter Rider&apos;s 4-Digit Start PIN
+                    </label>
+                    <input
+                      id="ride-pin"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value)}
+                      placeholder="e.g. 4829"
+                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-center font-mono text-lg font-bold tracking-[0.35em] text-slate-900 outline-none focus:border-slate-900"
+                    />
+                    {pinError && (
+                      <p className="text-xs font-semibold text-red-600">
+                        {pinError}
+                      </p>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={actionBusy || pinInput.trim().length < 4}
+                      className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Verify PIN &amp; Start Trip
+                    </button>
+                  </form>
+
+                  <div className="border-t border-slate-200 pt-3">
+                    {!confirmCancel ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmCancel(true)}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <XCircle className="h-4 w-4" />
+                        Cancel After Accept
+                      </button>
+                    ) : (
+                      <div className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs text-red-900">
+                        <p className="font-semibold">
+                          Warning: Cancelling after accepting drops your
+                          Reliability Score by 5%.
+                        </p>
+                        <div className="mt-2.5 flex gap-2">
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={handleCancelAfterAccept}
+                            className="flex-1 rounded-lg bg-red-600 px-3 py-2 font-semibold text-white hover:bg-red-700"
+                          >
+                            Confirm Cancel (-5%)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCancel(false)}
+                            className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Keep Ride
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Status: in_progress -> Simulate driving, Off-Route Demo, Complete */}
+              {activeRide.status === 'in_progress' && (
+                <div className="flex flex-col gap-3">
+                  <button
+                    type="button"
+                    onClick={handleToggleDriveSimulation}
+                    className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-white transition ${
+                      isSimulating
+                        ? 'bg-amber-600 hover:bg-amber-700'
+                        : 'bg-blue-600 hover:bg-blue-700'
+                    }`}
+                  >
+                    {isSimulating ? (
+                      <>
+                        <Square className="h-4 w-4" />
+                        Pause Driving Simulation
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-4 w-4" />
+                        Simulate Driving Along Route
+                      </>
+                    )}
+                  </button>
+
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                    <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-amber-900 uppercase">
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Judge Demo Control
+                    </p>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleToggleOffRouteDemo}
+                      className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition ${
+                        activeRide.off_route_alert
+                          ? 'bg-slate-900 text-white hover:bg-slate-800'
+                          : 'bg-red-600 text-white hover:bg-red-700'
+                      }`}
+                    >
+                      <AlertTriangle className="h-4 w-4" />
+                      {activeRide.off_route_alert
+                        ? 'Demo: Return to Verified Route'
+                        : 'Demo: Simulate Off-Route Detour'}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handleCompleteTrip}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Complete Trip
+                  </button>
+                </div>
+              )}
+
+              {/* Status: completed or cancelled */}
+              {(activeRide.status === 'completed' ||
+                activeRide.status === 'cancelled') && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm">
+                  <p className="font-semibold text-slate-900">
+                    {activeRide.status === 'completed'
+                      ? `Trip completed! ₹${activeRide.total_fare} credited.`
+                      : activeRide.cancel_reason || 'Ride cancelled.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveRide(null)
+                      setRouteCoords([])
+                      simIndexRef.current = 0
+                    }}
+                    className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800"
+                  >
+                    Return to Incoming Ride Queue
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="flex items-center justify-between">
+                <h2 className="text-lg font-bold text-slate-900">
+                  Live Incoming Rides
+                </h2>
+                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+                  {requestedRides.length} waiting
+                </span>
+              </div>
+
+              <p className="text-xs text-slate-500">
+                Anti-Cancellation Transparency: exact drop location and
+                guaranteed payout are locked before you accept.
+              </p>
+
+              {loading ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  Loading driver queue...
+                </div>
+              ) : requestedRides.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">
+                  No pending ride requests right now. Book a ride from{' '}
+                  <span className="font-mono font-semibold text-slate-700">
+                    /rider
+                  </span>{' '}
+                  to watch it appear here live.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {requestedRides.map((ride) => (
+                    <div
+                      key={ride.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50 p-4 transition hover:border-slate-300"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-semibold text-slate-500">
+                            Rider: {ride.rider_name}
+                          </span>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white uppercase">
+                              {ride.vehicle_type}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                ride.is_shared
+                                  ? 'bg-indigo-100 text-indigo-800'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              {ride.is_shared && <Users className="h-3 w-3" />}
+                              {ride.is_shared ? 'Ride-Split' : 'Solo'}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                              <Navigation className="h-3 w-3" />
+                              {ride.distance_km} km
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <span className="block text-[10px] font-bold tracking-wide text-emerald-700 uppercase">
+                            Guaranteed
+                          </span>
+                          <span className="text-xl font-black text-emerald-700">
+                            ₹{ride.total_fare}
+                          </span>
+                          {ride.tip_amount > 0 && (
+                            <span className="block text-[11px] font-medium text-amber-700">
+                              incl. ₹{ride.tip_amount} tip
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-3 text-xs text-slate-700">
+                        <p className="flex items-start gap-2">
+                          <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                          <span>
+                            <strong>Pickup:</strong> {ride.pickup_name}
+                          </span>
+                        </p>
+                        <p className="flex items-start gap-2">
+                          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
+                          <span>
+                            <strong>Exact Drop:</strong> {ride.drop_name}
+                          </span>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={actionBusy || !selectedDriver}
+                        onClick={() => handleAcceptRide(ride)}
+                        className="mt-3.5 w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        Accept Ride (₹{ride.total_fare})
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Right Panel: LiveMap */}
+        <LiveMap
+          pickup={mapPickup}
+          drop={mapDrop}
+          driverPos={mapDriverPos}
+          routeCoords={routeCoords}
+          isOffRoute={Boolean(activeRide?.off_route_alert)}
+        />
       </div>
     </section>
   )
