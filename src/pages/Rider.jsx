@@ -23,6 +23,7 @@ import LocationSearch from '../components/LocationSearch.jsx'
 import RideHistoryCard from '../components/RideHistoryCard.jsx'
 import SafetyShield from '../components/SafetyShield.jsx'
 import SharedRideCard from '../components/SharedRideCard.jsx'
+import WomenSafetyCard from '../components/WomenSafetyCard.jsx'
 import {
   bookRide,
   cancelRide,
@@ -111,6 +112,8 @@ export default function Rider() {
   // EV first: the eco options are the cheapest CO₂ per trip.
   const [vehicleType, setVehicleType] = useState('ev_auto')
   const [isShared, setIsShared] = useState(false)
+  // Women's Safe-Split Shield: the She-Pool switches on with Ride-Split.
+  const [womenOnlyPool, setWomenOnlyPool] = useState(false)
   const [tipAmount, setTipAmount] = useState(0)
   const [fare, setFare] = useState({ baseFare: 0, discount: 0, tipAmount: 0, totalFare: 0 })
 
@@ -322,6 +325,27 @@ export default function Rider() {
     handleBookRide(pickup, drop)
   }
 
+  // Ride-Split turns the She-Pool on by default, per the Safe-Split Shield.
+  function handleSharedChange(next) {
+    setIsShared(next)
+    if (next) setWomenOnlyPool(true)
+  }
+
+  function toggleWomenOnlyPool() {
+    setWomenOnlyPool((current) => !current)
+  }
+
+  // Live guardian link for the active trip: /track/:rideId, copied to share.
+  async function handleShareGuardianLink(url) {
+    try {
+      if (!navigator.clipboard?.writeText) return false
+      await navigator.clipboard.writeText(url)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   function startNewBooking() {
     setActiveRide(null)
     setDriverRecord({ id: null, row: null })
@@ -412,7 +436,7 @@ export default function Rider() {
             </div>
 
             {rideStatus === 'requested' && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 shadow-sm">
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 shadow-sm">
                 <p className="flex items-center gap-2 text-sm font-semibold text-amber-900">
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   Searching for nearby drivers
@@ -438,7 +462,7 @@ export default function Rider() {
             )}
 
             {(rideStatus === 'accepted' || rideStatus === 'in_progress') && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   Your driver
                 </p>
@@ -465,7 +489,7 @@ export default function Rider() {
             )}
 
             {rideStatus === 'accepted' && (
-              <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 shadow-sm">
+              <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 shadow-sm">
                 <p className="flex items-center justify-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-amber-700">
                   <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
                   Ride Start PIN
@@ -481,7 +505,7 @@ export default function Rider() {
 
             {rideStatus === 'in_progress' && (
               <>
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 shadow-sm">
                   <span className="inline-flex items-center gap-2 rounded-full bg-emerald-600 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-white">
                     <span className="relative flex h-2 w-2" aria-hidden="true">
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white/70" />
@@ -562,7 +586,7 @@ export default function Rider() {
             )}
 
             {rideStatus === 'cancelled' && (
-              <div className="rounded-2xl border border-red-200 bg-red-50 p-4 shadow-sm">
+              <div className="rounded-2xl border border-red-200 bg-red-50 p-5 shadow-sm">
                 <p className="flex items-center gap-1.5 text-sm font-semibold text-red-800">
                   <XCircle className="h-4 w-4" aria-hidden="true" />
                   Ride cancelled
@@ -586,12 +610,21 @@ export default function Rider() {
               </div>
             )}
 
+            <WomenSafetyCard
+              isShared={Boolean(activeRide.is_shared)}
+              womenOnlyPool={womenOnlyPool}
+              onToggleWomenOnlyPool={toggleWomenOnlyPool}
+              rideId={activeRide.id}
+              onShareGuardianLink={handleShareGuardianLink}
+            />
+
             {errorMessage && (
               <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
                 {errorMessage}
               </p>
             )}
           </>
+
         ) : (
           <>
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -658,7 +691,7 @@ export default function Rider() {
               vehicleType={vehicleType}
               setVehicleType={setVehicleType}
               isShared={isShared}
-              setIsShared={setIsShared}
+              setIsShared={handleSharedChange}
               tipAmount={tipAmount}
               setTipAmount={setTipAmount}
               onFareChange={setFare}
@@ -670,11 +703,18 @@ export default function Rider() {
               distanceKm={distanceKm}
               vehicleType={vehicleType}
               isShared={isShared}
-              onToggleShared={setIsShared}
+              womenOnlyPool={womenOnlyPool}
+              onToggleShared={handleSharedChange}
               tipAmount={tipAmount}
             />
 
+            <WomenSafetyCard
+              isShared={isShared}
+              womenOnlyPool={womenOnlyPool}
+              onToggleWomenOnlyPool={toggleWomenOnlyPool}
+            />
             <div>
+
               <button
                 type="button"
                 onClick={() => handleBookRide()}

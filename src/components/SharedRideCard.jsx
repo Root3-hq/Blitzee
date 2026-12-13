@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
-import { Check, Leaf, Users, X } from 'lucide-react'
+import { Check, Leaf, ShieldCheck, Users, X } from 'lucide-react'
 import { CO2_FORMULA_NOTE, co2SavedKg } from '../lib/co2.js'
 import { VEHICLE_TYPES, formatRupees } from '../lib/fare.js'
 import {
   DROP_MATCH_RADIUS_KM,
   PICKUP_MATCH_RADIUS_KM,
   findCoRiderMatches,
+  isVerifiedFemale,
   splitSharedFare,
 } from '../lib/rideMatch.js'
 
@@ -33,12 +34,16 @@ export default function SharedRideCard({
   distanceKm = 0,
   vehicleType = 'auto',
   isShared = false,
+  womenOnlyPool = false,
   onToggleShared = null,
   tipAmount = 0,
 }) {
   const [excludedIds, setExcludedIds] = useState([])
 
-  const matches = useMemo(() => findCoRiderMatches(pickup, drop), [pickup, drop])
+  const matches = useMemo(
+    () => findCoRiderMatches(pickup, drop, { womenOnlyPool }),
+    [pickup, drop, womenOnlyPool],
+  )
   const matched = matches.filter((match) => match.ok)
   const active = matched.filter((match) => !excludedIds.includes(match.id))
   const seats = VEHICLE_TYPES.find((vehicle) => vehicle.id === vehicleType)?.seats ?? 3
@@ -67,7 +72,7 @@ export default function SharedRideCard({
   }
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-500 uppercase">
@@ -118,6 +123,13 @@ export default function SharedRideCard({
         </span>
       </div>
 
+      {womenOnlyPool && (
+        <p className="mt-3 inline-flex items-start gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700">
+          <ShieldCheck className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          She-Pool Active: Showing verified female co-riders only
+        </p>
+      )}
+
       {!pickup || !drop ? (
         <p className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs text-slate-500">
           Pick a pickup and a drop-off to score nearby riders against your corridor.
@@ -142,6 +154,11 @@ export default function SharedRideCard({
                     <div className="min-w-0">
                       <p className="flex items-center gap-1.5 truncate text-xs font-bold text-slate-900">
                         {match.name}
+                        {isVerifiedFemale(match) && (
+                          <span className="shrink-0 rounded-full bg-rose-100 px-1.5 py-0.5 text-[9px] font-black tracking-wide text-rose-700 uppercase">
+                            Verified Female
+                          </span>
+                        )}
                         {meta && (
                           <span
                             className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-black tracking-wide uppercase ${meta.chip}`}
@@ -197,7 +214,7 @@ export default function SharedRideCard({
                         {((match.riderKm / Math.max(0.1, split.totalKm)) * 100).toFixed(0)}% of
                         shared km
                       </span>
-                      <span className="font-bold text-slate-900">
+                      <span className="font-bold tabular-nums text-slate-900">
                         {formatRupees(
                           split.rows.find((row) => row.id === match.id)?.splitFare ?? 0,
                         )}{' '}
@@ -209,6 +226,13 @@ export default function SharedRideCard({
               )
             })}
           </ul>
+
+          {matched.length === 0 && (
+            <p className="mt-2 rounded-xl border border-dashed border-rose-200 bg-rose-50 px-3 py-2 text-xs text-slate-500">
+              No verified female co-riders on this corridor yet. Turn the She-Pool off to see
+              everyone nearby.
+            </p>
+          )}
 
           {overCapacity && (
             <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
@@ -230,7 +254,7 @@ export default function SharedRideCard({
                   <p className="text-[10px] font-semibold tracking-wide text-slate-400 uppercase">
                     Your share
                   </p>
-                  <p className="text-3xl font-black tracking-tight">
+                  <p className="text-3xl font-black tabular-nums tracking-tight">
                     {formatRupees(mine?.payable ?? 0)}
                   </p>
                 </div>
@@ -265,7 +289,7 @@ export default function SharedRideCard({
                       <span className="text-slate-400">
                         {(row.distanceShare * 100).toFixed(0)}%
                       </span>
-                      <span className="font-bold text-white">{formatRupees(row.splitFare)}</span>
+                      <span className="font-bold tabular-nums text-white">{formatRupees(row.splitFare)}</span>
                     </span>
                   </li>
                 ))}
@@ -286,11 +310,11 @@ export default function SharedRideCard({
           )}
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold tabular-nums text-emerald-800">
               <Leaf className="h-3.5 w-3.5" aria-hidden="true" />
               {co2Each.toFixed(2)} kg CO₂ saved per rider
             </span>
-            <span className="text-[10px] font-semibold text-emerald-700">
+            <span className="text-[10px] font-semibold tabular-nums text-emerald-700">
               {co2Total.toFixed(2)} kg on this vehicle
             </span>
           </div>

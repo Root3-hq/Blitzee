@@ -106,10 +106,13 @@ export function matchTrip(trip, candidate) {
 
 // Demo co-riders placed around whatever corridor the rider picked, so the match
 // logic runs on real Haversine distances instead of hard-coded "matched" flags.
+// `gender` + `verified` drive the Women's Safe-Split Shield (the She-Pool).
 const DEMO_CANDIDATES = [
   {
     id: 'demo-enroute-priya',
     name: 'Priya S.',
+    gender: 'female',
+    verified: true,
     status: 'requested',
     pickupAtKm: 0.55,
     pickupSideKm: 0.15,
@@ -119,6 +122,8 @@ const DEMO_CANDIDATES = [
   {
     id: 'demo-enroute-rahul',
     name: 'Rahul K.',
+    gender: 'male',
+    verified: true,
     status: 'in_progress',
     pickupAtKm: 0.25,
     pickupSideKm: 0.45,
@@ -128,6 +133,8 @@ const DEMO_CANDIDATES = [
   {
     id: 'demo-corridor-farah',
     name: 'Farah Q.',
+    gender: 'female',
+    verified: true,
     status: 'requested',
     pickupAtKm: 0.4,
     pickupSideKm: 0.35,
@@ -135,8 +142,21 @@ const DEMO_CANDIDATES = [
     dropSideKm: 0.15,
   },
   {
+    id: 'demo-corridor-arjun',
+    name: 'Arjun D.',
+    gender: 'male',
+    verified: false,
+    status: 'requested',
+    pickupAtKm: 0.75,
+    pickupSideKm: 0.25,
+    dropBeforeKm: 0.3,
+    dropSideKm: -0.15,
+  },
+  {
     id: 'demo-outside-sneha',
     name: 'Sneha M.',
+    gender: 'female',
+    verified: false,
     status: 'requested',
     pickupAtKm: 2.6,
     pickupSideKm: 1.1,
@@ -144,6 +164,7 @@ const DEMO_CANDIDATES = [
     dropSideKm: 0.05,
   },
 ]
+
 
 /** The candidate trips the rider screen scores against the chosen corridor. */
 export function demoCoRiderTrips(pickup, drop) {
@@ -153,7 +174,10 @@ export function demoCoRiderTrips(pickup, drop) {
   return DEMO_CANDIDATES.map((candidate) => ({
     id: candidate.id,
     name: candidate.name,
+    gender: candidate.gender,
+    verified: candidate.verified,
     status: candidate.status,
+
     pickup: pointAtKm(pickup, drop, candidate.pickupAtKm, candidate.pickupSideKm),
     drop: pointAtKm(
       pickup,
@@ -164,16 +188,29 @@ export function demoCoRiderTrips(pickup, drop) {
   }))
 }
 
-/** Every demo candidate scored against this trip, matched ones first. */
-export function findCoRiderMatches(pickup, drop) {
+/** True only for a co-rider the She-Pool may show and split with. */
+export function isVerifiedFemale(coRider) {
+  return coRider?.gender === 'female' && Boolean(coRider?.verified)
+}
+
+/**
+ * Every demo candidate scored against this trip, matched ones first.
+ *
+ * With `womenOnlyPool` on (the Women's Safe-Split Shield) only verified female
+ * co-riders survive the filter, so no male or unverified rider can reach the
+ * split — the list the card renders and the fare it divides stay in step.
+ */
+export function findCoRiderMatches(pickup, drop, { womenOnlyPool = false } = {}) {
   const trip = { pickup, drop }
   return demoCoRiderTrips(pickup, drop)
+    .filter((candidate) => !womenOnlyPool || isVerifiedFemale(candidate))
     .map((candidate) => matchTrip(trip, candidate))
     .sort((a, b) => {
       if (a.ok !== b.ok) return a.ok ? -1 : 1
       return a.pickupKm - b.pickupKm
     })
 }
+
 
 /**
  * Distance-proportional split of one shared vehicle's fare.

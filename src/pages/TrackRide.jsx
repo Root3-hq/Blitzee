@@ -577,11 +577,18 @@ export default function TrackRide() {
           </div>
 
           {ride.is_shared && (
-            <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
-              <Users className="h-3.5 w-3.5" aria-hidden="true" />
-              Shared ride
-            </span>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700">
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                Shared ride
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 text-[11px] font-bold text-rose-700">
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Safe-Split Active
+              </span>
+            </div>
           )}
+
         </div>
 
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 shadow-sm">
@@ -792,7 +799,7 @@ export default function TrackRide() {
         </div>
 
         {isActiveRide && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-[11px] font-bold tracking-wide text-slate-400 uppercase">
               Demo controls
             </p>

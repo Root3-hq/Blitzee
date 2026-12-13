@@ -115,7 +115,7 @@ export default function FareCard({
           aria-hidden="true"
         />
         <span className="mt-1 block text-xs font-semibold">{option.label}</span>
-        <span className="mt-0.5 block text-sm font-bold">
+        <span className="mt-0.5 block text-sm font-bold tabular-nums">
           {formatRupees(estimateFor(option, km))}
         </span>
         <span
@@ -135,7 +135,7 @@ export default function FareCard({
   }
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-sm font-semibold text-slate-900">Fare estimate</h2>
         <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
@@ -259,7 +259,7 @@ export default function FareCard({
         </div>
       </div>
 
-      <div className="mt-4 rounded-xl bg-slate-900 p-4 text-white">
+      <div className="mt-4 rounded-xl bg-slate-900 p-4 text-white tabular-nums">
         <div className="flex items-center justify-between gap-3 text-xs text-slate-300">
           <span>
             {vehicle.label} · ₹{vehicle.base} + ₹{vehicle.perKm}/km
