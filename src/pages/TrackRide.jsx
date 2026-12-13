@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   KeyRound,
+  Leaf,
   Loader2,
   MapPin,
   PhoneCall,
@@ -19,6 +20,7 @@ import {
 import LiveMap from '../components/LiveMap.jsx'
 import SplitFareCard from '../components/SplitFareCard.jsx'
 import { getDriver, getPin, raiseSos } from '../lib/api.js'
+import { CO2_FORMULA_NOTE, co2SavedFromRide } from '../lib/co2.js'
 import { formatRupees } from '../lib/fare.js'
 import { getRoute } from '../lib/routing.js'
 import { cacheRideSnapshot, liveTrackUrl, loadTrackedRide } from '../lib/rideShare.js'
@@ -325,6 +327,7 @@ export default function TrackRide() {
   const shareUrl = liveTrackUrl(rideId)
   const shortId = String(rideId ?? '').slice(0, 8)
   const vehicleLabel = String(ride.vehicle_type || 'auto').toUpperCase()
+  const co2Saved = co2SavedFromRide(ride)
 
   const livePos =
     ride.driver_lat != null && ride.driver_lng != null
@@ -579,6 +582,30 @@ export default function TrackRide() {
               Shared ride
             </span>
           )}
+        </div>
+
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 shadow-sm">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-emerald-700 uppercase">
+                <Leaf className="h-3.5 w-3.5" aria-hidden="true" />
+                CO₂ saved
+              </p>
+              <p className="mt-1 text-2xl font-black tracking-tight text-emerald-900">
+                {co2Saved.toFixed(2)} kg
+              </p>
+              <p className="mt-0.5 text-xs font-medium text-emerald-800">
+                {Number(ride.distance_km ?? 0).toFixed(1)} km · {vehicleLabel}
+                {ride.is_shared ? ' · shared ride' : ' · solo trip'}
+              </p>
+            </div>
+            <span className="shrink-0 rounded-full bg-white px-2.5 py-1 text-[10px] font-bold tracking-wide text-emerald-700 uppercase">
+              vs petrol car
+            </span>
+          </div>
+          <p className="mt-3 border-t border-emerald-200 pt-2.5 text-[10px] leading-relaxed text-emerald-700">
+            {CO2_FORMULA_NOTE}
+          </p>
         </div>
 
         <div className={`rounded-2xl border p-5 shadow-sm ${pinState.card}`}>

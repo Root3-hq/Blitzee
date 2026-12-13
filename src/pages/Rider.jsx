@@ -6,6 +6,7 @@ import {
   CarTaxiFront,
   CheckCircle2,
   KeyRound,
+  Leaf,
   Loader2,
   Lock,
   MapPin,
@@ -15,10 +16,13 @@ import {
   Users,
   XCircle,
 } from 'lucide-react'
+import Co2Badge from '../components/Co2Badge.jsx'
 import FareCard from '../components/FareCard.jsx'
 import LiveMap from '../components/LiveMap.jsx'
 import LocationSearch from '../components/LocationSearch.jsx'
+import RideHistoryCard from '../components/RideHistoryCard.jsx'
 import SafetyShield from '../components/SafetyShield.jsx'
+import SharedRideCard from '../components/SharedRideCard.jsx'
 import {
   bookRide,
   cancelRide,
@@ -29,6 +33,7 @@ import {
   updateProfile,
 } from '../lib/api.js'
 import { useAuth } from '../lib/auth.js'
+import { co2SavedFromRide } from '../lib/co2.js'
 import { getRoute } from '../lib/routing.js'
 import { supabase } from '../lib/supabase.js'
 
@@ -36,6 +41,8 @@ const EARTH_RADIUS_KM = 6371
 const DEFAULT_RIDER_NAME = 'Aryan'
 
 const VEHICLE_META = {
+  ev_auto: { label: 'EV Auto', Icon: CarTaxiFront },
+  ev_cab: { label: 'EV Cab', Icon: Car },
   bike: { label: 'Bike', Icon: Bike },
   auto: { label: 'Auto', Icon: CarTaxiFront },
   cab: { label: 'Cab', Icon: Car },
@@ -101,7 +108,8 @@ export default function Rider() {
   const [pickup, setPickup] = useState(null)
   const [drop, setDrop] = useState(null)
 
-  const [vehicleType, setVehicleType] = useState('auto')
+  // EV first: the eco options are the cheapest CO₂ per trip.
+  const [vehicleType, setVehicleType] = useState('ev_auto')
   const [isShared, setIsShared] = useState(false)
   const [tipAmount, setTipAmount] = useState(0)
   const [fare, setFare] = useState({ baseFare: 0, discount: 0, tipAmount: 0, totalFare: 0 })
@@ -395,6 +403,7 @@ export default function Rider() {
                     Ride-split
                   </span>
                 )}
+                <Co2Badge saved={co2SavedFromRide(activeRide)} size="md" />
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700">
                   <Lock className="h-3 w-3" aria-hidden="true" />
                   {formatRupees(activeRide.total_fare)} locked
@@ -520,9 +529,12 @@ export default function Rider() {
                     </div>
                   )}
                   <div className="flex items-center justify-between gap-3">
-                    <dt>{activeRide.is_shared ? 'Ride-split saving' : 'Surge charges'}</dt>
+                    <dt className="inline-flex items-center gap-1">
+                      <Leaf className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                      CO₂ saved
+                    </dt>
                     <dd className="font-semibold text-emerald-700">
-                      {activeRide.is_shared ? 'Applied' : '₹0'}
+                      {co2SavedFromRide(activeRide).toFixed(2)} kg
                     </dd>
                   </div>
                 </dl>
@@ -652,6 +664,16 @@ export default function Rider() {
               onFareChange={setFare}
             />
 
+            <SharedRideCard
+              pickup={pickup}
+              drop={drop}
+              distanceKm={distanceKm}
+              vehicleType={vehicleType}
+              isShared={isShared}
+              onToggleShared={setIsShared}
+              tipAmount={tipAmount}
+            />
+
             <div>
               <button
                 type="button"
@@ -680,6 +702,8 @@ export default function Rider() {
                 </p>
               )}
             </div>
+
+            <RideHistoryCard />
           </>
         )}
       </div>

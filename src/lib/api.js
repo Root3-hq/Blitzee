@@ -1,3 +1,4 @@
+import { vehicleClass } from './rideMatch.js'
 import { supabase } from './supabase.js'
 
 const run = async (query) => {
@@ -19,12 +20,33 @@ export const getProfile = () => run(from('profiles').select('*').single())
 export const updateProfile = (id, fields) => run(from('profiles').update(fields).eq('id', id))
 
 // Rides
-export const bookRide = ({ pickup, drop, distanceKm, vehicleType, isShared, tip }) =>
-  rpc('book_ride', {
-    p_from: pickup.name, p_from_lat: pickup.lat, p_from_lng: pickup.lng,
-    p_to: drop.name, p_to_lat: drop.lat, p_to_lng: drop.lng,
-    p_km: distanceKm, p_vehicle: vehicleType, p_shared: isShared, p_tip: tip,
-  })
+// EV types (ev_auto / ev_cab) need the matching backend.sql. If that has not
+// been run yet, book_ride answers "Unknown vehicle", so booking is retried with
+// the petrol class of the same vehicle (ev_auto → auto) instead of failing.
+export const bookRide = async ({ pickup, drop, distanceKm, vehicleType, isShared, tip }) => {
+  const args = {
+    p_from: pickup.name,
+    p_from_lat: pickup.lat,
+    p_from_lng: pickup.lng,
+    p_to: drop.name,
+    p_to_lat: drop.lat,
+    p_to_lng: drop.lng,
+    p_km: distanceKm,
+    p_vehicle: vehicleType,
+    p_shared: isShared,
+    p_tip: tip,
+  }
+
+  try {
+    return await rpc('book_ride', args)
+  } catch (error) {
+    const fallback = vehicleClass(vehicleType)
+    if (fallback === vehicleType || !/unknown vehicle/i.test(String(error?.message ?? ''))) {
+      throw error
+    }
+    return rpc('book_ride', { ...args, p_vehicle: fallback })
+  }
+}
 export const getPin = async (rideId) =>
   (await run(from('ride_pins').select('pin').eq('ride_id', rideId).single())).pin
 export const getRide = (id) => run(from('rides').select('*').eq('id', id).single())

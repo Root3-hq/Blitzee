@@ -14,6 +14,7 @@ import {
   Users,
   XCircle,
 } from 'lucide-react'
+import Co2Badge from '../components/Co2Badge.jsx'
 import LiveMap from '../components/LiveMap.jsx'
 import {
   acceptRide,
@@ -31,9 +32,11 @@ import {
   updateLocation,
 } from '../lib/api.js'
 import { useAuth } from '../lib/auth.js'
-import { getCurrentPosition } from '../lib/geo.js'
+import { co2SavedFromRide } from '../lib/co2.js'
+import { getCurrentPosition, haversineKm } from '../lib/geo.js'
 import { maskPhone } from '../lib/phone.js'
 import { getRoute } from '../lib/routing.js'
+import { DISPATCH_RADIUS_KM, SIMULATED_DRIVER_BASE } from '../lib/rideMatch.js'
 import { supabase } from '../lib/supabase.js'
 
 function getReliabilityBadgeClass(score) {
@@ -65,6 +68,13 @@ export default function Driver() {
   const [loading, setLoading] = useState(true)
   const [actionBusy, setActionBusy] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [driverPos, setDriverPos] = useState({
+    lat: SIMULATED_DRIVER_BASE.lat,
+    lng: SIMULATED_DRIVER_BASE.lng,
+    source: 'simulated',
+  })
+  const [proximityPref, setProximityPref] = useState(null)
+  const [locating, setLocating] = useState(false)
 
   const simIntervalRef = useRef(null)
   const simIndexRef = useRef(0)
@@ -84,6 +94,23 @@ export default function Driver() {
       if (simIntervalRef.current) {
         clearInterval(simIntervalRef.current)
       }
+    }
+  }, [])
+
+  // Dispatch needs a position. GPS is tried once on mount; if it is denied or
+  // unavailable the simulated base keeps the console usable and says so.
+  useEffect(() => {
+    let cancelled = false
+
+    getCurrentPosition()
+      .then((position) => {
+        if (cancelled || !position) return
+        setDriverPos({ lat: position.lat, lng: position.lng, source: 'gps' })
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
     }
   }, [])
 
@@ -487,6 +514,22 @@ export default function Driver() {
     setRefreshing(false)
   }
 
+  async function handleUseMyLocation() {
+    if (locating) return
+
+    setLocating(true)
+    const position = await getCurrentPosition()
+    if (position) {
+      setDriverPos({ lat: position.lat, lng: position.lng, source: 'gps' })
+      setErrorMsg('')
+    } else {
+      setErrorMsg(
+        'Could not read your GPS position. Dispatch keeps using the simulated base.',
+      )
+    }
+    setLocating(false)
+  }
+
   const errorBanner = errorMsg ? (
     <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
       {errorMsg}
@@ -556,6 +599,8 @@ export default function Driver() {
               }
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold outline-none focus:border-slate-900"
             >
+              <option value="ev_auto">EV Auto (eco)</option>
+              <option value="ev_cab">EV Cab (eco)</option>
               <option value="bike">Bike</option>
               <option value="auto">Auto</option>
               <option value="cab">Cab</option>
@@ -644,6 +689,19 @@ export default function Driver() {
     activeRide?.driver_lat != null && activeRide?.driver_lng != null
       ? { lat: activeRide.driver_lat, lng: activeRide.driver_lng }
       : null
+
+  // 1.5 km dispatch radius. With no GPS the simulated base is used and the
+  // filter starts off, so a demo never faces an empty queue; the toggle and the
+  // "show all" escape make the radius explicit either way.
+  const positionSource = driverPos?.source ?? 'simulated'
+  const proximityOnly = proximityPref ?? positionSource !== 'simulated'
+  const dispatchRides = requestedRides.map((ride) => {
+    const km = haversineKm(driverPos, { lat: ride.pickup_lat, lng: ride.pickup_lng })
+    return { ride, km, inRadius: km <= DISPATCH_RADIUS_KM }
+  })
+  const visibleRides = proximityOnly
+    ? dispatchRides.filter((entry) => entry.inRadius)
+    : dispatchRides
 
   return (
     <section className="flex flex-col gap-6">
@@ -743,6 +801,12 @@ export default function Driver() {
                   </span>
                   <span className="text-base font-bold text-emerald-700">
                     Guaranteed ₹{activeRide.total_fare}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <Co2Badge saved={co2SavedFromRide(activeRide)} />
+                  <span className="text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
+                    {activeRide.is_shared ? 'Shared trip' : 'Solo trip'}
                   </span>
                 </div>
               </div>
@@ -920,7 +984,7 @@ export default function Driver() {
                   Live Incoming Rides
                 </h2>
                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
-                  {requestedRides.length} waiting
+                  {visibleRides.length} within {DISPATCH_RADIUS_KM.toFixed(1)} km
                 </span>
               </div>
 
@@ -929,21 +993,90 @@ export default function Driver() {
                 guaranteed payout are locked before you accept.
               </p>
 
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-600 uppercase">
+                      <LocateFixed className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                      {DISPATCH_RADIUS_KM.toFixed(1)} km dispatch radius
+                    </p>
+                    <p className="mt-0.5 font-mono text-[10px] text-slate-500">
+                      {driverPos.lat.toFixed(4)}, {driverPos.lng.toFixed(4)} ·{' '}
+                      {positionSource === 'gps' ? 'your GPS' : SIMULATED_DRIVER_BASE.label}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={proximityOnly}
+                    aria-label="Only show rides within 1.5 km"
+                    onClick={() => setProximityPref(!proximityOnly)}
+                    className={
+                      proximityOnly
+                        ? 'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full bg-emerald-600 transition'
+                        : 'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full bg-slate-300 transition'
+                    }
+                  >
+                    <span
+                      className={
+                        proximityOnly
+                          ? 'inline-block h-4 w-4 translate-x-6 rounded-full bg-white shadow transition'
+                          : 'inline-block h-4 w-4 translate-x-1 rounded-full bg-white shadow transition'
+                      }
+                    />
+                  </button>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={
+                      proximityOnly
+                        ? 'rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800'
+                        : 'rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600'
+                    }
+                  >
+                    {proximityOnly ? 'Nearby pickups only' : 'All pickups'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleUseMyLocation}
+                    disabled={locating}
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    {locating ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <LocateFixed className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    Use my location
+                  </button>
+                </div>
+              </div>
+
               {loading ? (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500">
                   Loading driver queue...
                 </div>
-              ) : requestedRides.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-sm text-slate-500">
-                  No pending ride requests right now. Book a ride from{' '}
-                  <span className="font-mono font-semibold text-slate-700">
-                    /rider
-                  </span>{' '}
-                  to watch it appear here live.
+              ) : visibleRides.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-sm text-slate-500">
+                  <p className="font-semibold text-slate-700">
+                    No pickups within {DISPATCH_RADIUS_KM.toFixed(1)} km
+                  </p>
+                  <p className="mt-1 text-xs">
+                    {requestedRides.length} request{requestedRides.length === 1 ? '' : 's'} waiting
+                    further away.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setProximityPref(false)}
+                    className="mt-3 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+                  >
+                    Show all {requestedRides.length} requests
+                  </button>
                 </div>
               ) : (
                 <div className="flex flex-col gap-3">
-                  {requestedRides.map((ride) => (
+                  {visibleRides.map(({ ride, km, inRadius }) => (
                     <div
                       key={ride.id}
                       className="rounded-xl border border-slate-200 bg-slate-50 p-4 transition hover:border-slate-300"
@@ -969,8 +1102,23 @@ export default function Driver() {
                             </span>
                             <span className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700">
                               <Navigation className="h-3 w-3" />
-                              {ride.distance_km} km
+                              {ride.distance_km} km trip
                             </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                inRadius
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              <LocateFixed className="h-3 w-3" />
+                              {km.toFixed(1)} km away
+                            </span>
+                            <Co2Badge
+                              km={ride.distance_km}
+                              vehicleType={ride.vehicle_type}
+                              riders={ride.is_shared ? 2 : 1}
+                            />
                           </div>
                         </div>
 

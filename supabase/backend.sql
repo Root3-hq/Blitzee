@@ -29,6 +29,9 @@ alter table rides
   add column if not exists cancel_reason text,
   add column if not exists created_at timestamptz default now();
 alter table rides drop column if exists pin;
+-- CO2 saved (kg) vs a solo petrol car, written by book_ride(). Idempotent, so
+-- re-running this file never breaks an existing table.
+alter table rides add column if not exists co2_saved_kg numeric;
 alter table safety_alerts add column if not exists created_at timestamptz default now();
 
 create table if not exists ride_pins(ride_id uuid primary key references rides on delete cascade,
@@ -58,6 +61,11 @@ as $$ select id from drivers where user_id = auth.uid() and approved $$;
 create or replace function in_ride(r uuid) returns boolean language sql stable security definer set search_path=public
 as $$ select exists(select 1 from rides where id=r and (rider_id=auth.uid() or driver_id=my_driver_id())) $$;
 
+-- ev_auto / ev_cab dispatch to the same driver class as auto / cab, so an EV
+-- booking still reaches the petrol drivers already registered in the app.
+create or replace function vehicle_class(p_type text) returns text language sql immutable
+as $$ select case when p_type in ('ev_auto','ev_cab') then substr(p_type, 4) else p_type end $$;
+
 create or replace function on_new_user() returns trigger language plpgsql security definer set search_path=public
 as $$ begin
   insert into profiles(id, full_name) values (new.id, coalesce(new.raw_user_meta_data->>'full_name','Rider'));
@@ -70,23 +78,30 @@ create trigger on_auth_user after insert on auth.users for each row execute func
 create or replace function book_ride(p_from text, p_from_lat float8, p_from_lng float8,
   p_to text, p_to_lat float8, p_to_lng float8, p_km float8, p_vehicle text, p_shared boolean, p_tip int)
 returns rides language plpgsql security definer set search_path=public as $$
-declare r rides; me profiles; line float8; km float8; fare int; off int;
+declare r rides; me profiles; line float8; km float8; fare int; off int; co2 numeric;
 begin
   select * into me from profiles where id=auth.uid() for update;
   if me.id is null then raise exception 'Sign in first'; end if;
   if exists(select 1 from rides where rider_id=me.id and status in ('requested','accepted','in_progress'))
     then raise exception 'You already have an active ride'; end if;
-  if p_vehicle not in ('bike','auto','cab') then raise exception 'Unknown vehicle'; end if;
+  if p_vehicle not in ('bike','auto','cab','ev_auto','ev_cab')
+    then raise exception 'Unknown vehicle'; end if;
   line := 12742*asin(sqrt(power(sin(radians(p_to_lat-p_from_lat)/2),2)
     + cos(radians(p_from_lat))*cos(radians(p_to_lat))*power(sin(radians(p_to_lng-p_from_lng)/2),2)));
   km := least(greatest(coalesce(p_km,line), line), line*3+2);  -- do not trust client distance
-  fare := round(case p_vehicle when 'bike' then 15+7*km when 'auto' then 25+11*km else 45+15*km end);
+  fare := round(case p_vehicle when 'bike' then 15+7*km when 'auto' then 25+11*km
+    when 'ev_auto' then 29+12*km when 'ev_cab' then 49+16*km else 45+15*km end);
   off := case when p_shared then round(fare*0.38) else 0 end;
   p_tip := least(greatest(coalesce(p_tip,0),0),50);
+  -- CO2 saved vs a solo petrol car (0.171 kg/km); EV factors use the India grid.
+  co2 := round((km * (0.171 - case p_vehicle when 'bike' then 0.045 when 'auto' then 0.075
+    when 'ev_auto' then 0.071 when 'ev_cab' then 0.107 else 0.171 end)
+    / case when coalesce(p_shared,false) then 2 else 1 end)::numeric, 3);
   insert into rides(rider_id,rider_name,pickup_name,pickup_lat,pickup_lng,drop_name,drop_lat,drop_lng,
-    vehicle_type,is_shared,distance_km,base_fare,tip_amount,total_fare,status)
+    vehicle_type,is_shared,distance_km,base_fare,tip_amount,total_fare,co2_saved_kg,status)
   values(me.id,me.full_name,p_from,p_from_lat,p_from_lng,p_to,p_to_lat,p_to_lng,
-    p_vehicle,coalesce(p_shared,false),round(km::numeric,1),fare,p_tip,fare-off+p_tip,'requested') returning * into r;
+    p_vehicle,coalesce(p_shared,false),round(km::numeric,1),fare,p_tip,fare-off+p_tip,
+    greatest(coalesce(co2,0),0),'requested') returning * into r;
   insert into ride_pins values(r.id, (1000+floor(random()*9000))::int::text);
   return r;
 end $$;
@@ -99,7 +114,8 @@ begin
   if exists(select 1 from rides where driver_id=d.id and status in ('accepted','in_progress'))
     then raise exception 'Finish your current ride first'; end if;
   update rides set status='accepted', driver_id=d.id, driver_lat=pickup_lat, driver_lng=pickup_lng
-   where id=p_ride and status='requested' and vehicle_type=d.vehicle_type
+   where id=p_ride and status='requested'
+     and vehicle_class(vehicle_type)=vehicle_class(d.vehicle_type)
      and rider_id is distinct from auth.uid() returning * into r;
   if r.id is null then raise exception 'Ride no longer available'; end if;
   return r;
@@ -183,7 +199,8 @@ create policy register on drivers for insert with check (user_id=auth.uid());
 create policy update_own on drivers for update using (user_id=auth.uid()) with check (user_id=auth.uid());
 create policy see on rides for select using (rider_id=auth.uid() or driver_id=my_driver_id()
   or (status='requested' and exists(select 1 from drivers d where d.user_id=auth.uid()
-      and d.approved and d.is_online and d.vehicle_type=rides.vehicle_type)));
+      and d.approved and d.is_online
+      and vehicle_class(d.vehicle_type)=vehicle_class(rides.vehicle_type))));
 create policy rider_only on ride_pins for select using (exists(
   select 1 from rides r where r.id=ride_id and r.rider_id=auth.uid()));
 create policy see on safety_alerts for select using (in_ride(ride_id));

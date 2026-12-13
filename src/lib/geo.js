@@ -2,9 +2,14 @@
  * Free-text place search and reverse geocoding on top of OpenStreetMap's
  * Nominatim service. No API key required, but Nominatim asks for at most one
  * request per second, so callers must debounce (LocationSearch does).
+ *
+ * The distance helpers at the bottom are shared by ride matching (1.0 km
+ * corridor) and driver dispatch (1.5 km radius).
  */
 
 const NOMINATIM_BASE = 'https://nominatim.openstreetmap.org'
+const EARTH_RADIUS_KM = 6371
+const KM_PER_DEG_LAT = 110.574
 const SEARCH_TIMEOUT_MS = 6000
 const SEARCH_LIMIT = 5
 const MIN_QUERY_LENGTH = 3
@@ -113,3 +118,69 @@ export function getCurrentPosition({ timeoutMs = 8000 } = {}) {
 }
 
 export { MIN_QUERY_LENGTH }
+
+function toRadians(degrees) {
+  return (Number(degrees) * Math.PI) / 180
+}
+
+/** Great-circle distance in km between two {lat,lng} points (Haversine). */
+export function haversineKm(from, to) {
+  const lat1 = Number(from?.lat)
+  const lng1 = Number(from?.lng)
+  const lat2 = Number(to?.lat)
+  const lng2 = Number(to?.lng)
+  if (![lat1, lng1, lat2, lng2].every(Number.isFinite)) return 0
+
+  const dLat = toRadians(lat2 - lat1)
+  const dLng = toRadians(lng2 - lng1)
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.sin(dLng / 2) ** 2
+
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+/**
+ * Moves a point by a north/east offset in km. Small-distance approximation,
+ * which is all a demo co-rider needs to sit a few hundred metres away.
+ */
+export function offsetPointKm(point, { northKm = 0, eastKm = 0 } = {}) {
+  const lat = Number(point?.lat)
+  const lng = Number(point?.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+
+  const latDeg = Number(northKm) / KM_PER_DEG_LAT
+  const lngDeg =
+    Number(eastKm) / (KM_PER_DEG_LAT * Math.max(0.2, Math.cos(toRadians(lat))))
+
+  return { lat: lat + latDeg, lng: lng + lngDeg }
+}
+
+/**
+ * Perpendicular distance in km from `point` to the `from`→`to` corridor.
+ * Used to decide whether a co-rider's drop-off sits along the planned route.
+ */
+export function distanceToSegmentKm(point, from, to) {
+  if (!point || !from || !to) return 0
+
+  const lat = Number(point.lat)
+  const lng = Number(point.lng)
+  const lat1 = Number(from.lat)
+  const lng1 = Number(from.lng)
+  const lat2 = Number(to.lat)
+  const lng2 = Number(to.lng)
+  if (![lat, lng, lat1, lng1, lat2, lng2].every(Number.isFinite)) return 0
+
+  const kmPerLng = KM_PER_DEG_LAT * Math.max(0.2, Math.cos(toRadians((lat1 + lat2) / 2)))
+  const px = (lng - lng1) * kmPerLng
+  const py = (lat - lat1) * KM_PER_DEG_LAT
+  const bx = (lng2 - lng1) * kmPerLng
+  const by = (lat2 - lat1) * KM_PER_DEG_LAT
+
+  const lengthSq = bx * bx + by * by
+  const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / lengthSq))
+  const dx = px - t * bx
+  const dy = py - t * by
+
+  return Math.sqrt(dx * dx + dy * dy)
+}
