@@ -78,6 +78,19 @@ function Navbar() {
   )
 }
 
+function DevSessionNotice() {
+  const { user } = useAuth()
+  if (!user?.isDev) return null
+
+  return (
+    <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
+      Local OTP mode: this session is not a real Supabase login, so the database
+      rejects ride writes. Configure an SMS provider in Supabase and sign in with
+      a texted code to use the backend.
+    </div>
+  )
+}
+
 function App() {
   return (
     <BrowserRouter>
@@ -85,6 +98,7 @@ function App() {
         <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
           <Navbar />
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
+            <DevSessionNotice />
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/login" element={<Login />} />

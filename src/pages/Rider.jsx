@@ -10,25 +10,18 @@ import {
 import FareCard from '../components/FareCard.jsx'
 import LiveMap from '../components/LiveMap.jsx'
 import LocationSearch from '../components/LocationSearch.jsx'
+import { bookRide, describeApiError, getProfile, updateProfile } from '../lib/api.js'
+import { useAuth } from '../lib/auth.js'
 import { DEFAULT_VEHICLE_TYPE, computeFare, formatRupees } from '../lib/fare.js'
 import { reverseGeocode } from '../lib/geo.js'
-import { generatePin } from '../lib/pin.js'
 import { getRoute } from '../lib/routing.js'
-import { supabase } from '../lib/supabase.js'
 
 const TIP_OPTIONS = [0, 10, 20, 30]
 const EMPTY_ROUTE = { coords: [], distanceKm: 0, durationMin: 0 }
 
-function describeDbError(error) {
-  if (!error) return 'Could not save the ride. Please try again.'
-  if (error.code === '42501') {
-    return 'Supabase refused the write: the anon role has no privileges on public.rides. Run supabase/grants.sql in the Supabase SQL editor.'
-  }
-  return error.message || 'Could not save the ride. Please try again.'
-}
-
 export default function Rider() {
   const navigate = useNavigate()
+  const { user } = useAuth()
 
   const [pickup, setPickup] = useState(null)
   const [drop, setDrop] = useState(null)
@@ -37,6 +30,7 @@ export default function Rider() {
   const [isShared, setIsShared] = useState(false)
   const [tipAmount, setTipAmount] = useState(0)
   const [riderName, setRiderName] = useState('')
+  const [profileName, setProfileName] = useState('')
 
   const [routeResult, setRouteResult] = useState(null)
   const [isBooking, setIsBooking] = useState(false)
@@ -69,6 +63,26 @@ export default function Rider() {
     }
   }, [pickup, drop])
 
+  // Prefill the name the database keeps for this phone number.
+  useEffect(() => {
+    if (!user?.id) return
+
+    let ignore = false
+    getProfile()
+      .then((profile) => {
+        if (ignore) return
+        setProfileName(profile.full_name ?? '')
+        setRiderName((current) => current || profile.full_name || '')
+      })
+      .catch(() => {
+        // No profile row yet: the auth trigger creates one on first sign-up.
+      })
+
+    return () => {
+      ignore = true
+    }
+  }, [user?.id])
+
   const breakdown = computeFare({
     distanceKm: route.distanceKm,
     durationMin: route.durationMin,
@@ -95,36 +109,28 @@ export default function Rider() {
     setIsBooking(true)
     setErrorMsg('')
 
-    const pin = generatePin()
+    try {
+      const trimmed = riderName.trim()
+      if (trimmed && trimmed !== profileName) {
+        await updateProfile(user.id, { full_name: trimmed })
+        setProfileName(trimmed)
+      }
 
-    const { data, error } = await supabase
-      .from('rides')
-      .insert({
-        rider_name: riderName.trim() || 'Rider',
-        pickup_name: pickup.name,
-        pickup_lat: pickup.lat,
-        pickup_lng: pickup.lng,
-        drop_name: drop.name,
-        drop_lat: drop.lat,
-        drop_lng: drop.lng,
-        vehicle_type: vehicleType,
-        distance_km: route.distanceKm,
-        total_fare: breakdown.total,
-        tip_amount: tipAmount,
-        is_shared: isShared,
-        pin,
-        status: 'requested',
+      // The database prices the ride, issues the start PIN and stores both.
+      const ride = await bookRide({
+        pickup,
+        drop,
+        distanceKm: route.distanceKm,
+        vehicleType,
+        isShared,
+        tip: tipAmount,
       })
-      .select()
-      .single()
 
-    if (error || !data) {
-      setErrorMsg(describeDbError(error))
+      navigate(`/track/${ride.id}`)
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
       setIsBooking(false)
-      return
     }
-
-    navigate(`/track/${data.id}`)
   }
 
   return (

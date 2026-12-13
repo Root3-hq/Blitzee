@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import LiveMap from '../components/LiveMap.jsx'
 import SafetyShield from '../components/SafetyShield.jsx'
+import { describeApiError, getDriver, getPin, getRide } from '../lib/api.js'
 import { formatRupees } from '../lib/fare.js'
 import { getRoute } from '../lib/routing.js'
 import { supabase } from '../lib/supabase.js'
@@ -30,6 +31,7 @@ export default function TrackRide() {
   const { rideId } = useParams()
 
   const [ride, setRide] = useState(null)
+  const [pin, setPin] = useState('')
   const [driver, setDriver] = useState(null)
   const [routeCoords, setRouteCoords] = useState([])
   const [loading, setLoading] = useState(true)
@@ -41,24 +43,14 @@ export default function TrackRide() {
 
     async function loadRide() {
       setLoading(true)
-      const { data, error } = await supabase
-        .from('rides')
-        .select('*')
-        .eq('id', rideId)
-        .single()
-
-      if (ignore) return
-
-      if (error) {
-        setErrorMsg(
-          error.code === '42501'
-            ? 'Supabase is not granting read access to public.rides yet. Run supabase/grants.sql in the SQL editor.'
-            : error.message,
-        )
-      } else {
-        setRide(data)
+      try {
+        const data = await getRide(rideId)
+        if (!ignore) setRide(data)
+      } catch (error) {
+        if (!ignore) setErrorMsg(describeApiError(error))
+      } finally {
+        if (!ignore) setLoading(false)
       }
-      setLoading(false)
     }
 
     loadRide()
@@ -88,19 +80,36 @@ export default function TrackRide() {
     if (!ride?.driver_id) return
 
     let ignore = false
-    supabase
-      .from('drivers')
-      .select('*')
-      .eq('id', ride.driver_id)
-      .single()
-      .then(({ data }) => {
+    getDriver(ride.driver_id)
+      .then((data) => {
         if (!ignore) setDriver(data ?? null)
+      })
+      .catch(() => {
+        if (!ignore) setDriver(null)
       })
 
     return () => {
       ignore = true
     }
   }, [ride?.driver_id])
+
+  // The start PIN lives in ride_pins, which only the rider of the ride can read.
+  useEffect(() => {
+    if (ride?.status !== 'accepted') return
+
+    let ignore = false
+    getPin(rideId)
+      .then((value) => {
+        if (!ignore) setPin(value)
+      })
+      .catch(() => {
+        if (!ignore) setPin('')
+      })
+
+    return () => {
+      ignore = true
+    }
+  }, [rideId, ride?.status])
 
   // Road route for the trip itself.
   useEffect(() => {
@@ -246,14 +255,14 @@ export default function TrackRide() {
             </span>
           </div>
 
-          {ride.status === 'accepted' && (
+          {ride.status === 'accepted' && pin && (
             <div className="mt-3 flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5">
               <span className="flex items-center gap-1.5 text-[11px] font-bold text-amber-900 uppercase">
                 <KeyRound className="h-3.5 w-3.5" />
                 Share this PIN
               </span>
               <span className="font-mono text-lg font-black tracking-[0.3em] text-amber-900">
-                {ride.pin}
+                {pin}
               </span>
             </div>
           )}
