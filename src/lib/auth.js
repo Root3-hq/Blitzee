@@ -11,16 +11,13 @@ export function useAuth() {
 }
 
 /**
- * Local-only OTP stub.
- *
- * `import.meta.env.DEV` is replaced with `false` in a production build, so this
- * whole branch collapses to '' and the stub is dead code there. It also needs
- * VITE_DEV_OTP_CODE in .env.local, which is gitignored, so a deployed site can
- * never accept a hard-coded code.
+ * Simulated OTP mode controlled by VITE_DEV_OTP_CODE.
+ * Works in both local dev and production builds (such as Vercel) whenever
+ * a 6-digit VITE_DEV_OTP_CODE is configured in the environment.
  */
-export const DEV_OTP_CODE = import.meta.env.DEV
-  ? String(import.meta.env.VITE_DEV_OTP_CODE ?? '').trim()
-  : ''
+export const DEV_OTP_CODE = String(
+  import.meta.env.VITE_DEV_OTP_CODE ?? ''
+).trim()
 
 export const isDevOtpEnabled = DEV_OTP_CODE.length === 6
 
