@@ -7,34 +7,24 @@ import {
 } from '../lib/auth.js'
 import { supabase } from '../lib/supabase.js'
 
-const DEV_SESSION_KEY = 'blitzee:dev-phone'
+const LEGACY_DEV_SESSION_KEY = 'blitzee:dev-phone'
 
-function readDevPhone() {
-  if (!isDevOtpEnabled) return null
+function clearLegacyDevPhone() {
   try {
-    return window.localStorage.getItem(DEV_SESSION_KEY)
+    window.localStorage.removeItem(LEGACY_DEV_SESSION_KEY)
   } catch {
-    return null
-  }
-}
-
-function storeDevPhone(phone) {
-  try {
-    if (phone) window.localStorage.setItem(DEV_SESSION_KEY, phone)
-    else window.localStorage.removeItem(DEV_SESSION_KEY)
-  } catch {
-    // Private browsing with storage disabled: the stub simply will not persist.
+    // Ignore storage errors in restricted browsing modes.
   }
 }
 
 export default function AuthProvider({ children }) {
   const [session, setSession] = useState(null)
-  const [devPhone, setDevPhone] = useState(readDevPhone)
   const [loading, setLoading] = useState(true)
 
-  // Restore the persisted session, then follow sign-in / sign-out / refresh.
+  // Clear any leftover mock dev phone key and restore real Supabase session.
   useEffect(() => {
     let ignore = false
+    clearLegacyDevPhone()
 
     supabase.auth.getSession().then(({ data }) => {
       if (ignore) return
@@ -55,7 +45,7 @@ export default function AuthProvider({ children }) {
     }
   }, [])
 
-  /** Step 1: text a 6-digit code to the number. */
+  /** Step 1: request a 6-digit code. */
   const requestOtp = useCallback(async (phone) => {
     if (isDevOtpEnabled) return { ok: true }
 
@@ -67,15 +57,51 @@ export default function AuthProvider({ children }) {
     return error ? { ok: false, message: describeAuthError(error) } : { ok: true }
   }, [])
 
-  /** Step 2: exchange the code for a session. The code is checked server-side. */
+  /** Step 2: verify OTP and establish a real Supabase UUID session. */
   const verifyOtp = useCallback(async (phone, token) => {
     if (isDevOtpEnabled) {
       if (token !== DEV_OTP_CODE) {
         return { ok: false, message: 'That code is not right. Try again.' }
       }
-      storeDevPhone(phone)
-      setDevPhone(phone)
-      return { ok: true }
+
+      const digits = String(phone).replace(/\D/g, '')
+      const shadowEmail = `${digits}@blitzee.app`
+      const shadowPassword = `Blitzee#${digits}!`
+
+      // 1. Try signing in an existing shadow account first.
+      const signInRes = await supabase.auth.signInWithPassword({
+        email: shadowEmail,
+        password: shadowPassword,
+      })
+
+      if (!signInRes.error && signInRes.data?.session) {
+        setSession(signInRes.data.session)
+        return { ok: true }
+      }
+
+      // 2. Otherwise create the shadow user so Supabase issues a real UUID.
+      const signUpRes = await supabase.auth.signUp({
+        email: shadowEmail,
+        password: shadowPassword,
+        options: {
+          data: { phone },
+        },
+      })
+
+      if (signUpRes.error) {
+        return { ok: false, message: describeAuthError(signUpRes.error) }
+      }
+
+      if (signUpRes.data?.session) {
+        setSession(signUpRes.data.session)
+        return { ok: true }
+      }
+
+      return {
+        ok: false,
+        message:
+          'Account created, but Email confirmation is enabled in Supabase. Turn off "Confirm email" under Authentication → Providers → Email.',
+      }
     }
 
     const { data, error } = await supabase.auth.verifyOtp({
@@ -91,24 +117,24 @@ export default function AuthProvider({ children }) {
   }, [])
 
   const signOut = useCallback(async () => {
-    storeDevPhone(null)
-    setDevPhone(null)
+    clearLegacyDevPhone()
     await supabase.auth.signOut()
   }, [])
 
   const user = useMemo(() => {
-    if (session?.user) {
-      return {
-        id: session.user.id,
-        phone: session.user.phone ?? '',
-        isDev: false,
-      }
+    if (!session?.user) return null
+    const emailPrefix = session.user.email?.split('@')[0] ?? ''
+    const fallbackPhone = emailPrefix ? `+${emailPrefix}` : ''
+
+    return {
+      id: session.user.id,
+      phone:
+        session.user.phone ||
+        session.user.user_metadata?.phone ||
+        fallbackPhone,
+      isDev: false,
     }
-    if (devPhone) {
-      return { id: `dev:${devPhone}`, phone: devPhone, isDev: true }
-    }
-    return null
-  }, [session, devPhone])
+  }, [session])
 
   const value = useMemo(
     () => ({
