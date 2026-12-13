@@ -40,50 +40,70 @@ const TRUST_POINTS = [
 ]
 
 /** Six separate boxes, with paste, autofill and arrow-key support. */
-function OtpInput({ value, onChange, disabled = false, hasError = false }) {
+function OtpInput({
+  value,
+  onChange,
+  onEdit,
+  autoFocus = false,
+  disabled = false,
+  hasError = false,
+  describedBy,
+}) {
   const inputsRef = useRef([])
 
+  useEffect(() => {
+    if (autoFocus) {
+      inputsRef.current[0]?.focus()
+    }
+  }, [autoFocus])
+
   function focusAt(index) {
-    const input = inputsRef.current[Math.max(0, Math.min(OTP_LENGTH - 1, index))]
+    const clamped = Math.max(0, Math.min(OTP_LENGTH - 1, index))
+    const input = inputsRef.current[clamped]
     input?.focus()
     input?.select()
   }
 
-  function write(index, text) {
+  function writeFrom(startIndex, text) {
     const next = [...value]
     if (!text) {
-      next[index] = ''
-    } else {
-      for (let i = 0; i < text.length && index + i < OTP_LENGTH; i += 1) {
-        next[index + i] = text[i]
-      }
+      next[startIndex] = ''
+      onChange(next)
+      onEdit?.()
+      return
     }
+
+    const digits = text.replace(/\D/g, '')
+    const targetStart = digits.length === OTP_LENGTH ? 0 : startIndex
+    let lastWritten = targetStart
+
+    for (let i = 0; i < digits.length && targetStart + i < OTP_LENGTH; i += 1) {
+      next[targetStart + i] = digits[i]
+      lastWritten = targetStart + i
+    }
+
     onChange(next)
+    onEdit?.()
+    focusAt(digits.length === OTP_LENGTH ? OTP_LENGTH - 1 : lastWritten + 1)
   }
 
   function handleChange(index, event) {
     const raw = event.target.value.replace(/\D/g, '')
     if (!raw) {
-      write(index, '')
+      writeFrom(index, '')
       return
     }
-    if (raw.length > 1) {
-      write(index, raw.slice(0, OTP_LENGTH - index))
-      focusAt(index + raw.length)
-      return
-    }
-    write(index, raw)
-    focusAt(index + 1)
+    writeFrom(index, raw)
   }
 
   function handleKeyDown(index, event) {
     if (event.key === 'Backspace') {
       if (value[index]) {
-        write(index, '')
+        writeFrom(index, '')
         return
       }
       event.preventDefault()
-      write(index - 1, '')
+      writeFrom(index - 1, '')
       focusAt(index - 1)
       return
     }
@@ -104,12 +124,16 @@ function OtpInput({ value, onChange, disabled = false, hasError = false }) {
       .replace(/\D/g, '')
       .slice(0, OTP_LENGTH)
     if (!pasted) return
-    write(0, pasted)
-    focusAt(pasted.length)
+    writeFrom(0, pasted)
   }
 
   return (
-    <div className="grid grid-cols-6 gap-2">
+    <div
+      role="group"
+      aria-label="6-digit verification code"
+      aria-describedby={describedBy}
+      className="grid grid-cols-6 gap-2"
+    >
       {Array.from({ length: OTP_LENGTH }).map((_, index) => (
         <input
           key={index}
@@ -191,6 +215,7 @@ export default function Login() {
 
   function handlePhoneSubmit(event) {
     event.preventDefault()
+    if (busy === 'sending') return
     const e164 = toE164(nationalInput)
     if (!e164) {
       setErrorMsg('Enter a valid mobile number (10 digits for +91).')
@@ -225,6 +250,7 @@ export default function Login() {
 
   function handleChangeNumber() {
     setStep('phone')
+    setPhone('')
     setOtpDigits(EMPTY_DIGITS)
     setErrorMsg('')
     setCooldown(0)
@@ -246,7 +272,7 @@ export default function Login() {
               Sign in to Blitzee
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Enter your mobile number and we&apos;ll text you a 6-digit code. No
+              Enter your mobile number and we'll text you a 6-digit code. No
               password needed.
             </p>
 
@@ -322,12 +348,16 @@ export default function Login() {
               <OtpInput
                 value={otpDigits}
                 onChange={setOtpDigits}
+                onEdit={() => setErrorMsg('')}
+                autoFocus={step === 'otp'}
                 disabled={isVerifying}
                 hasError={Boolean(errorMsg)}
+                describedBy={errorMsg ? 'otp-error' : undefined}
               />
 
               {errorMsg && (
                 <p
+                  id="otp-error"
                   role="alert"
                   className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-700"
                 >
