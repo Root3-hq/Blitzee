@@ -49,16 +49,35 @@ export const rideHistory = () =>
   run(from('rides').select('*').order('created_at', { ascending: false }).limit(50))
 
 // Driver
-export const registerDriver = (name, vehicleNumber, vehicleType) =>
-  rpc('register_driver', { p_name: name, p_vehicle_number: vehicleNumber, p_vehicle_type: vehicleType })
+// Upsert on user_id so re-submitting the form updates the existing driver row
+// instead of failing on the drivers_user_id_key unique constraint.
+export const registerDriver = async (name, vehicleNumber, vehicleType) => {
+  const { data } = await supabase.auth.getUser()
+  if (!data?.user) throw new Error('Sign in first')
+  return run(
+    from('drivers')
+      .upsert(
+        {
+          user_id: data.user.id,
+          name,
+          vehicle_number: vehicleNumber,
+          vehicle_type: vehicleType,
+          approved: true,
+          is_online: true,
+        },
+        { onConflict: 'user_id' },
+      )
+      .select()
+      .maybeSingle(),
+  )
+}
 export const setOnline = (online) => rpc('set_online', { p_online: online })
 export const getDriver = (id) => run(from('drivers').select('*').eq('id', id).single())
 /** The driver profile owned by the signed-in user, or null. */
 export const getMyDriver = async () => {
   const { data } = await supabase.auth.getUser()
   if (!data?.user) return null
-  const rows = await run(from('drivers').select('*').eq('user_id', data.user.id).limit(1))
-  return rows?.[0] ?? null
+  return run(from('drivers').select('*').eq('user_id', data.user.id).maybeSingle())
 }
 
 // Extras

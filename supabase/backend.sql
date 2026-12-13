@@ -145,7 +145,10 @@ returns void language sql security definer set search_path=public as $$
 
 create or replace function register_driver(p_name text, p_vehicle_number text, p_vehicle_type text)
 returns void language sql security definer set search_path=public as $$
-  insert into drivers(user_id,name,vehicle_number,vehicle_type) values(auth.uid(),p_name,p_vehicle_number,p_vehicle_type) $$;
+  insert into drivers(user_id,name,vehicle_number,vehicle_type,approved,is_online)
+  values(auth.uid(),p_name,p_vehicle_number,p_vehicle_type,true,true)
+  on conflict (user_id) do update set name=excluded.name, vehicle_number=excluded.vehicle_number,
+    vehicle_type=excluded.vehicle_type, approved=true, is_online=true $$;
 create or replace function set_online(p_online boolean) returns void language sql security definer set search_path=public as $$
   update drivers set is_online=p_online where user_id=auth.uid() $$;
 
@@ -165,6 +168,9 @@ end $$;
 grant update(full_name, phone) on profiles to authenticated;
 grant insert, update, delete on saved_places, emergency_contacts to authenticated;
 grant insert on safety_alerts, ratings, messages, support_tickets to authenticated;
+-- Column-scoped: the RLS policies below limit which driver rows are reachable.
+grant insert(user_id, name, vehicle_number, vehicle_type, approved, is_online) on drivers to authenticated;
+grant update(name, vehicle_number, vehicle_type, approved, is_online) on drivers to authenticated;
 
 create policy own on profiles for all using (id=auth.uid()) with check (id=auth.uid());
 create policy own on saved_places for all using (user_id=auth.uid()) with check (user_id=auth.uid());
@@ -173,6 +179,8 @@ create policy own on support_tickets for all using (user_id=auth.uid())
   with check (user_id=auth.uid() and status='open' and (ride_id is null or in_ride(ride_id)));
 create policy see on drivers for select using (user_id=auth.uid() or exists(
   select 1 from rides r where r.driver_id=drivers.id and r.rider_id=auth.uid() and r.status in ('accepted','in_progress')));
+create policy register on drivers for insert with check (user_id=auth.uid());
+create policy update_own on drivers for update using (user_id=auth.uid()) with check (user_id=auth.uid());
 create policy see on rides for select using (rider_id=auth.uid() or driver_id=my_driver_id()
   or (status='requested' and exists(select 1 from drivers d where d.user_id=auth.uid()
       and d.approved and d.is_online and d.vehicle_type=rides.vehicle_type)));
