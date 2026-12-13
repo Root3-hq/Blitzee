@@ -8,6 +8,7 @@ import {
   Phone,
   ShieldCheck,
 } from 'lucide-react'
+import BlitzeeLogo from '../components/BlitzeeLogo.jsx'
 import { DEV_OTP_CODE, useAuth } from '../lib/auth.js'
 import {
   DEFAULT_COUNTRY_CODE,
@@ -262,9 +263,7 @@ export default function Login() {
   return (
     <section className="mx-auto flex w-full max-w-md flex-col gap-5 py-4 sm:py-10">
       <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <span className="grid h-11 w-11 place-items-center rounded-xl bg-yellow-400 text-lg font-black text-slate-900">
-          B
-        </span>
+        <BlitzeeLogo className="h-11 w-11 rounded-xl" />
 
         {step === 'phone' ? (
           <>

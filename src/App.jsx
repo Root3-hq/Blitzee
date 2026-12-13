@@ -1,6 +1,7 @@
 import { BrowserRouter, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
 import { LogOut } from 'lucide-react'
 import AuthProvider from './components/AuthProvider.jsx'
+import BlitzeeLogo from './components/BlitzeeLogo.jsx'
 import RequireAuth from './components/RequireAuth.jsx'
 import Driver from './pages/Driver.jsx'
 import Home from './pages/Home.jsx'
@@ -33,9 +34,7 @@ function Navbar() {
           to="/"
           className="flex items-center gap-2 text-xl font-bold tracking-tight text-slate-900"
         >
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-yellow-400 text-base font-black text-slate-900">
-            B
-          </span>
+          <BlitzeeLogo />
           Blitzee
         </NavLink>
         <div className="flex items-center gap-1">
