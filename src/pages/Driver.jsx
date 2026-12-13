@@ -4,6 +4,7 @@ import {
   Car,
   CheckCircle2,
   KeyRound,
+  Loader2,
   LocateFixed,
   MapPin,
   Navigation,
@@ -14,7 +15,24 @@ import {
   XCircle,
 } from 'lucide-react'
 import LiveMap from '../components/LiveMap.jsx'
+import {
+  acceptRide,
+  cancelRide,
+  completeRide,
+  describeApiError,
+  getMyDriver,
+  getRide,
+  listDriverActiveRides,
+  listOpenRides,
+  raiseAlert,
+  registerDriver,
+  setOnline,
+  startRide,
+  updateLocation,
+} from '../lib/api.js'
+import { useAuth } from '../lib/auth.js'
 import { getCurrentPosition } from '../lib/geo.js'
+import { maskPhone } from '../lib/phone.js'
 import { getRoute } from '../lib/routing.js'
 import { supabase } from '../lib/supabase.js'
 
@@ -28,9 +46,15 @@ function getReliabilityBadgeClass(score) {
   return 'border-red-200 bg-red-50 text-red-700'
 }
 
+const EMPTY_DRIVER_FORM = { name: '', vehicleNumber: '', vehicleType: 'auto' }
+
 export default function Driver() {
-  const [drivers, setDrivers] = useState([])
-  const [selectedDriverId, setSelectedDriverId] = useState('')
+  const { user } = useAuth()
+  const [me, setMe] = useState(null)
+  const [loadingDriver, setLoadingDriver] = useState(true)
+  const [driverForm, setDriverForm] = useState(EMPTY_DRIVER_FORM)
+  const [registering, setRegistering] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [requestedRides, setRequestedRides] = useState([])
   const [activeRide, setActiveRide] = useState(null)
   const [routeCoords, setRouteCoords] = useState([])
@@ -45,8 +69,7 @@ export default function Driver() {
   const simIntervalRef = useRef(null)
   const simIndexRef = useRef(0)
 
-  const selectedDriver =
-    drivers.find((d) => d.id === selectedDriverId) || drivers[0] || null
+  const selectedDriver = me
 
   function stopSimulation() {
     if (simIntervalRef.current) {
@@ -64,68 +87,51 @@ export default function Driver() {
     }
   }, [])
 
-  // Initial load of drivers and requested rides
+  // The signed-in user's driver profile, plus the ride queue when online.
+  async function loadDriver() {
+    const row = await getMyDriver()
+    setMe(row)
+    setRequestedRides(row?.approved && row?.is_online ? await listOpenRides() : [])
+    return row
+  }
+
   useEffect(() => {
     let ignore = false
 
-    async function loadInitialData() {
-      setLoading(true)
-      setErrorMsg('')
-
-      const [driversRes, ridesRes] = await Promise.all([
-        supabase.from('drivers').select('*').order('name'),
-        supabase
-          .from('rides')
-          .select('*')
-          .eq('status', 'requested')
-          .order('created_at', { ascending: false }),
-      ])
-
-      if (ignore) return
-
-      if (driversRes.error) {
-        setErrorMsg(driversRes.error.message)
-      } else {
-        const list = driversRes.data || []
-        setDrivers(list)
-        if (list.length > 0) {
-          setSelectedDriverId((prev) => prev || list[0].id)
-        }
-      }
-
-      if (ridesRes.error) {
-        setErrorMsg(ridesRes.error.message)
-      } else {
-        setRequestedRides(ridesRes.data || [])
-      }
-
-      setLoading(false)
-    }
-
-    loadInitialData()
+    getMyDriver()
+      .then((row) => {
+        if (ignore) return null
+        setMe(row)
+        return row?.approved && row?.is_online ? listOpenRides() : []
+      })
+      .then((rides) => {
+        if (!ignore) setRequestedRides(rides)
+      })
+      .catch((error) => {
+        if (!ignore) setErrorMsg(describeApiError(error))
+      })
+      .finally(() => {
+        if (ignore) return
+        setLoading(false)
+        setLoadingDriver(false)
+      })
 
     return () => {
       ignore = true
     }
   }, [])
 
-  // Restore any active accepted/in_progress ride when switching driver profile
+  // Restore the ride this driver already accepted or started.
   useEffect(() => {
-    if (!selectedDriverId) return
     let ignore = false
 
     async function loadDriverActiveRide() {
-      const { data } = await supabase
-        .from('rides')
-        .select('*')
-        .eq('driver_id', selectedDriverId)
-        .in('status', ['accepted', 'in_progress'])
-        .order('created_at', { ascending: false })
-        .limit(1)
-
+      const rows = me?.id
+        ? await listDriverActiveRides(me.id).catch(() => [])
+        : []
       if (ignore) return
-      const current = data?.[0] || null
-      setActiveRide(current)
+
+      setActiveRide(rows?.[0] ?? null)
       setPinInput('')
       setPinError('')
       setConfirmCancel(false)
@@ -138,7 +144,7 @@ export default function Driver() {
     return () => {
       ignore = true
     }
-  }, [selectedDriverId])
+  }, [me?.id])
 
   // Real-time subscription to rides table for incoming requests and active ride sync
   useEffect(() => {
@@ -246,34 +252,20 @@ export default function Driver() {
   ])
 
   async function handleAcceptRide(ride) {
-    if (!selectedDriver || actionBusy) return
+    if (!me || actionBusy) return
     setActionBusy(true)
     setErrorMsg('')
 
-    const { data, error } = await supabase
-      .from('rides')
-      .update({
-        status: 'accepted',
-        driver_id: selectedDriver.id,
-        driver_lat: ride.pickup_lat,
-        driver_lng: ride.pickup_lng,
-      })
-      .eq('id', ride.id)
-      .eq('status', 'requested')
-      .select()
-      .single()
-
-    if (error || !data) {
-      setErrorMsg(
-        error?.message || 'Ride was already accepted or cancelled by the rider.',
-      )
-    } else {
-      setActiveRide(data)
+    try {
+      const accepted = await acceptRide(ride.id)
+      setActiveRide(accepted)
       setRequestedRides((prev) => prev.filter((r) => r.id !== ride.id))
       setPinInput('')
       setPinError('')
       setConfirmCancel(false)
       simIndexRef.current = 0
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
     }
 
     setActionBusy(false)
@@ -283,74 +275,37 @@ export default function Driver() {
     event.preventDefault()
     if (!activeRide || actionBusy) return
 
-    if (pinInput.trim() !== String(activeRide.pin).trim()) {
-      setPinError('Incorrect 4-digit PIN. Ask the rider to verify their PIN.')
-      return
-    }
-
     setPinError('')
     setActionBusy(true)
 
-    const { data, error } = await supabase
-      .from('rides')
-      .update({
-        status: 'in_progress',
-        driver_lat: activeRide.driver_lat ?? activeRide.pickup_lat,
-        driver_lng: activeRide.driver_lng ?? activeRide.pickup_lng,
-      })
-      .eq('id', activeRide.id)
-      .select()
-      .single()
-
-    if (error) {
-      setErrorMsg(error.message)
-    } else if (data) {
-      setActiveRide(data)
+    try {
+      // start_ride counts the attempt and compares the PIN server-side.
+      const started = await startRide(activeRide.id, pinInput.trim())
+      if (!started) {
+        setPinError('Incorrect 4-digit PIN. Ask the rider to verify their PIN.')
+      } else {
+        setActiveRide(await getRide(activeRide.id))
+      }
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
     }
 
     setActionBusy(false)
   }
 
   async function handleCancelAfterAccept() {
-    if (!activeRide || !selectedDriver || actionBusy) return
+    if (!activeRide || !me || actionBusy) return
     setActionBusy(true)
     setErrorMsg('')
     stopSimulation()
 
-    const nextScore = Math.max(0, selectedDriver.reliability_score - 5)
-    const nextCancellations = selectedDriver.cancellations + 1
-
-    const [rideRes, driverRes] = await Promise.all([
-      supabase
-        .from('rides')
-        .update({
-          status: 'cancelled',
-          cancel_reason: 'Driver cancelled after accept',
-        })
-        .eq('id', activeRide.id)
-        .select()
-        .single(),
-      supabase
-        .from('drivers')
-        .update({
-          reliability_score: nextScore,
-          cancellations: nextCancellations,
-        })
-        .eq('id', selectedDriver.id)
-        .select()
-        .single(),
-    ])
-
-    if (rideRes.error) {
-      setErrorMsg(rideRes.error.message)
-    } else {
-      setActiveRide(rideRes.data)
-    }
-
-    if (!driverRes.error && driverRes.data) {
-      setDrivers((prev) =>
-        prev.map((d) => (d.id === driverRes.data.id ? driverRes.data : d)),
-      )
+    try {
+      // cancel_ride applies the reliability penalty when a driver cancels.
+      await cancelRide(activeRide.id, 'Driver cancelled after accept')
+      setActiveRide(await getRide(activeRide.id))
+      setMe(await getMyDriver())
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
     }
 
     setConfirmCancel(false)
@@ -390,10 +345,7 @@ export default function Driver() {
           : prev,
       )
 
-      await supabase
-        .from('rides')
-        .update({ driver_lat: lat, driver_lng: lng })
-        .eq('id', rideId)
+      updateLocation(rideId, lat, lng).catch(() => stopSimulation())
 
       if (nextIndex >= routeCoords.length - 1) {
         stopSimulation()
@@ -415,49 +367,30 @@ export default function Driver() {
       const offLat = Number((baseLat + 0.008).toFixed(6))
       const offLng = Number((baseLng + 0.008).toFixed(6))
 
-      const [rideRes, alertRes] = await Promise.all([
-        supabase
-          .from('rides')
-          .update({
-            driver_lat: offLat,
-            driver_lng: offLng,
-            off_route_alert: true,
-          })
-          .eq('id', activeRide.id)
-          .select()
-          .single(),
-        supabase.from('safety_alerts').insert({
-          ride_id: activeRide.id,
-          alert_type: 'off_route',
-          lat: offLat,
-          lng: offLng,
-          message:
-            'Route deviation detected: driver moved +0.008 deg off verified OSRM path.',
-        }),
-      ])
-
-      if (rideRes.error) setErrorMsg(rideRes.error.message)
-      else if (rideRes.data) setActiveRide(rideRes.data)
-
-      if (alertRes.error) setErrorMsg(alertRes.error.message)
+      try {
+        await updateLocation(activeRide.id, offLat, offLng, true)
+        await raiseAlert(
+          activeRide.id,
+          'off_route',
+          offLat,
+          offLng,
+          'Route deviation detected: driver moved +0.008 deg off verified OSRM path.',
+        )
+        setActiveRide(await getRide(activeRide.id))
+      } catch (error) {
+        setErrorMsg(describeApiError(error))
+      }
     } else {
       const safePoint =
         routeCoords[simIndexRef.current] ||
         [activeRide.pickup_lat, activeRide.pickup_lng]
 
-      const { data, error } = await supabase
-        .from('rides')
-        .update({
-          driver_lat: safePoint[0],
-          driver_lng: safePoint[1],
-          off_route_alert: false,
-        })
-        .eq('id', activeRide.id)
-        .select()
-        .single()
-
-      if (error) setErrorMsg(error.message)
-      else if (data) setActiveRide(data)
+      try {
+        await updateLocation(activeRide.id, safePoint[0], safePoint[1], false)
+        setActiveRide(await getRide(activeRide.id))
+      } catch (error) {
+        setErrorMsg(describeApiError(error))
+      }
     }
 
     setActionBusy(false)
@@ -477,15 +410,12 @@ export default function Driver() {
       return
     }
 
-    const { data, error } = await supabase
-      .from('rides')
-      .update({ driver_lat: coords.lat, driver_lng: coords.lng })
-      .eq('id', activeRide.id)
-      .select()
-      .single()
-
-    if (error) setErrorMsg(error.message)
-    else if (data) setActiveRide(data)
+    try {
+      await updateLocation(activeRide.id, coords.lat, coords.lng)
+      setActiveRide(await getRide(activeRide.id))
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
+    }
 
     setActionBusy(false)
   }
@@ -496,38 +426,190 @@ export default function Driver() {
     setErrorMsg('')
     stopSimulation()
 
-    const [rideRes, driverRes] = await Promise.all([
-      supabase
-        .from('rides')
-        .update({
-          status: 'completed',
-          driver_lat: activeRide.drop_lat,
-          driver_lng: activeRide.drop_lng,
-          off_route_alert: false,
-        })
-        .eq('id', activeRide.id)
-        .select()
-        .single(),
-      supabase
-        .from('drivers')
-        .update({
-          total_rides: selectedDriver.total_rides + 1,
-        })
-        .eq('id', selectedDriver.id)
-        .select()
-        .single(),
-    ])
-
-    if (rideRes.error) setErrorMsg(rideRes.error.message)
-    else if (rideRes.data) setActiveRide(rideRes.data)
-
-    if (!driverRes.error && driverRes.data) {
-      setDrivers((prev) =>
-        prev.map((d) => (d.id === driverRes.data.id ? driverRes.data : d)),
-      )
+    try {
+      await completeRide(activeRide.id)
+      setActiveRide(await getRide(activeRide.id))
+      setMe(await getMyDriver())
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
     }
 
     setActionBusy(false)
+  }
+
+  async function handleRegister(event) {
+    event.preventDefault()
+    if (registering) return
+
+    setRegistering(true)
+    setErrorMsg('')
+
+    try {
+      await registerDriver(
+        driverForm.name.trim(),
+        driverForm.vehicleNumber.trim().toUpperCase(),
+        driverForm.vehicleType,
+      )
+      setDriverForm(EMPTY_DRIVER_FORM)
+      setMe(await getMyDriver())
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
+    }
+
+    setRegistering(false)
+  }
+
+  async function handleToggleOnline() {
+    if (!me || actionBusy) return
+    setActionBusy(true)
+    setErrorMsg('')
+
+    try {
+      await setOnline(!me.is_online)
+      await loadDriver()
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
+    }
+
+    setActionBusy(false)
+  }
+
+  async function handleRefreshApproval() {
+    setRefreshing(true)
+    setErrorMsg('')
+
+    try {
+      await loadDriver()
+    } catch (error) {
+      setErrorMsg(describeApiError(error))
+    }
+
+    setRefreshing(false)
+  }
+
+  const errorBanner = errorMsg ? (
+    <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
+      {errorMsg}
+    </div>
+  ) : null
+
+  if (loadingDriver) {
+    return (
+      <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-10 text-sm font-medium text-slate-500">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Loading your driver profile…
+      </div>
+    )
+  }
+
+  if (!me) {
+    return (
+      <section className="mx-auto flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Become a Blitzee driver</h1>
+          <p className="mt-1 text-xs text-slate-500">
+            Your vehicle is linked to {maskPhone(user?.phone) || 'this account'}. An
+            admin approves the profile before rides reach you.
+          </p>
+        </div>
+
+        <form onSubmit={handleRegister} className="flex flex-col gap-3">
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium text-slate-700">Full name</span>
+            <input
+              type="text"
+              required
+              value={driverForm.name}
+              onChange={(event) =>
+                setDriverForm((prev) => ({ ...prev, name: event.target.value }))
+              }
+              placeholder="Name riders will see"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-slate-900"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium text-slate-700">
+              Vehicle number
+            </span>
+            <input
+              type="text"
+              required
+              value={driverForm.vehicleNumber}
+              onChange={(event) =>
+                setDriverForm((prev) => ({
+                  ...prev,
+                  vehicleNumber: event.target.value,
+                }))
+              }
+              placeholder="DL 1RT 4829"
+              className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm uppercase outline-none focus:border-slate-900"
+            />
+          </label>
+
+          <label className="block">
+            <span className="mb-1 block text-sm font-medium text-slate-700">Vehicle type</span>
+            <select
+              value={driverForm.vehicleType}
+              onChange={(event) =>
+                setDriverForm((prev) => ({ ...prev, vehicleType: event.target.value }))
+              }
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-semibold outline-none focus:border-slate-900"
+            >
+              <option value="bike">Bike</option>
+              <option value="auto">Auto</option>
+              <option value="cab">Cab</option>
+            </select>
+          </label>
+
+          <button
+            type="submit"
+            disabled={registering}
+            className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+          >
+            {registering ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            Register as a driver
+          </button>
+        </form>
+
+        {errorBanner}
+      </section>
+    )
+  }
+
+  if (!me.approved) {
+    return (
+      <section className="mx-auto flex w-full max-w-lg flex-col gap-4 rounded-2xl border border-amber-200 bg-amber-50 p-6">
+        <div>
+          <h1 className="text-xl font-bold text-amber-900">Waiting for approval</h1>
+          <p className="mt-1 text-sm text-amber-900">
+            {me.name} · {me.vehicle_number} ({me.vehicle_type}) is registered. An admin
+            has to approve it before you can accept rides.
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-amber-300 bg-white p-3">
+          <p className="text-[11px] font-bold tracking-wide text-slate-500 uppercase">
+            Run once in the Supabase SQL editor
+          </p>
+          <pre className="mt-1 overflow-x-auto font-mono text-[11px] text-slate-800">
+            {'update drivers set approved = true where user_id = auth.uid();'}
+          </pre>
+        </div>
+
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={handleRefreshApproval}
+          className="flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+        >
+          {refreshing ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+          Check again
+        </button>
+
+        {errorBanner}
+      </section>
+    )
   }
 
   const mapPickup = activeRide
@@ -565,7 +647,7 @@ export default function Driver() {
 
   return (
     <section className="flex flex-col gap-6">
-      {/* Top Driver Profile Selector */}
+      {/* Top Driver Identity + online switch */}
       <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:flex-row md:items-center">
         <div>
           <p className="text-xs font-semibold tracking-wider text-slate-500 uppercase">
@@ -574,29 +656,25 @@ export default function Driver() {
           <h1 className="mt-0.5 text-2xl font-bold text-slate-900">
             Zero-Cancellation Driver Dashboard
           </h1>
+          <p className="mt-1 text-xs text-slate-500">
+            {me?.name} · signed in as {maskPhone(user?.phone) || 'this account'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="driver-select"
-              className="text-xs font-semibold text-slate-600"
-            >
-              Active Driver:
-            </label>
-            <select
-              id="driver-select"
-              value={selectedDriverId}
-              onChange={(e) => setSelectedDriverId(e.target.value)}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900"
-            >
-              {drivers.map((driver) => (
-                <option key={driver.id} value={driver.id}>
-                  {driver.name} ({driver.vehicle_type.toUpperCase()})
-                </option>
-              ))}
-            </select>
-          </div>
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={handleToggleOnline}
+            aria-pressed={Boolean(me?.is_online)}
+            className={`rounded-xl px-4 py-2 text-sm font-semibold transition disabled:opacity-50 ${
+              me?.is_online
+                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+            }`}
+          >
+            {me?.is_online ? 'Online — taking rides' : 'Go online'}
+          </button>
 
           {selectedDriver && (
             <div className="flex flex-wrap items-center gap-2">

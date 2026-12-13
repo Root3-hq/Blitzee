@@ -19,6 +19,16 @@ import FareCard from '../components/FareCard.jsx'
 import LiveMap from '../components/LiveMap.jsx'
 import LocationSearch from '../components/LocationSearch.jsx'
 import SafetyShield from '../components/SafetyShield.jsx'
+import {
+  bookRide,
+  cancelRide,
+  describeApiError,
+  getPin,
+  getProfile,
+  getRide,
+  updateProfile,
+} from '../lib/api.js'
+import { useAuth } from '../lib/auth.js'
 import { getRoute } from '../lib/routing.js'
 import { supabase } from '../lib/supabase.js'
 
@@ -72,11 +82,6 @@ function routeKeyFor(pickup, drop) {
   return `${pickup.lat},${pickup.lng}->${drop.lat},${drop.lng}`
 }
 
-// Four digits, never starting at zero so the PIN always reads as 4 characters.
-function generatePin() {
-  return String(Math.floor(1000 + Math.random() * 9000))
-}
-
 // The drivers table is shared with the driver console, so read a few common
 // column spellings instead of hard-failing on one naming choice.
 function readDriverFields(row) {
@@ -90,7 +95,9 @@ function readDriverFields(row) {
 }
 
 export default function Rider() {
+  const { user } = useAuth()
   const [riderName, setRiderName] = useState(DEFAULT_RIDER_NAME)
+  const [profileName, setProfileName] = useState('')
   const [pickup, setPickup] = useState(null)
   const [drop, setDrop] = useState(null)
 
@@ -102,6 +109,7 @@ export default function Rider() {
   const [routeState, setRouteState] = useState({ key: '', coords: [], distanceKm: null })
 
   const [activeRide, setActiveRide] = useState(null)
+  const [pin, setPin] = useState('')
   const [driverRecord, setDriverRecord] = useState({ id: null, row: null })
   const [booking, setBooking] = useState(false)
   const [canceling, setCanceling] = useState(false)
@@ -157,6 +165,46 @@ export default function Rider() {
     }
   }, [pickup, drop])
 
+  // The name the database keeps for this phone number, used as the default.
+  useEffect(() => {
+    if (!user?.id) return undefined
+
+    let cancelled = false
+    getProfile()
+      .then((profile) => {
+        if (cancelled) return
+        setProfileName(profile.full_name ?? '')
+        setRiderName((current) =>
+          current === DEFAULT_RIDER_NAME ? profile.full_name || current : current,
+        )
+      })
+      .catch(() => {
+        // No profile row yet: the auth trigger creates one on first sign-up.
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
+
+  // The start PIN lives in ride_pins, readable only by the rider of the ride.
+  useEffect(() => {
+    if (!activeRideId || activeRide?.status !== 'accepted') return undefined
+
+    let cancelled = false
+    getPin(activeRideId)
+      .then((value) => {
+        if (!cancelled) setPin(value)
+      })
+      .catch(() => {
+        if (!cancelled) setPin('')
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeRideId, activeRide?.status])
+
   // 2. Live ride updates straight from Supabase Realtime — no refresh needed.
   useEffect(() => {
     if (!activeRideId) return undefined
@@ -210,44 +258,33 @@ export default function Rider() {
     }
   }, [driverId])
 
-  async function bookRide(from = pickup, to = drop) {
+  async function handleBookRide(from = pickup, to = drop) {
     if (!from || !to || booking) return
 
     setBooking(true)
     setErrorMessage('')
 
     try {
-      const pin = generatePin()
-      const { data, error } = await supabase
-        .from('rides')
-        .insert({
-          rider_name: riderName.trim() || DEFAULT_RIDER_NAME,
-          pickup_name: from.name,
-          pickup_lat: from.lat,
-          pickup_lng: from.lng,
-          drop_name: to.name,
-          drop_lat: to.lat,
-          drop_lng: to.lng,
-          vehicle_type: vehicleType,
-          is_shared: isShared,
-          distance_km: Number(distanceKm.toFixed(1)),
-          base_fare: fare.baseFare,
-          tip_amount: fare.tipAmount,
-          total_fare: fare.totalFare,
-          pin,
-          status: 'requested',
-        })
-        .select()
-        .single()
+      const trimmed = riderName.trim()
+      if (trimmed && trimmed !== profileName) {
+        await updateProfile(user.id, { full_name: trimmed })
+        setProfileName(trimmed)
+      }
 
-      if (error) throw error
+      // book_ride prices the ride, issues the start PIN and stores both.
+      const created = await bookRide({
+        pickup: from,
+        drop: to,
+        distanceKm: Number(distanceKm.toFixed(1)),
+        vehicleType,
+        isShared,
+        tip: tipAmount,
+      })
 
       setDriverRecord({ id: null, row: null })
-      setActiveRide(data)
+      setActiveRide(created)
     } catch (error) {
-      setErrorMessage(
-        error?.message || 'Could not create the ride. Check your connection and try again.',
-      )
+      setErrorMessage(describeApiError(error))
     } finally {
       setBooking(false)
     }
@@ -261,27 +298,11 @@ export default function Rider() {
 
     const cancelReason = 'Cancelled by rider before a driver accepted'
     try {
-      const { data, error } = await supabase
-        .from('rides')
-        .update({ status: 'cancelled', cancel_reason: cancelReason })
-        .eq('id', activeRideId)
-        .select()
-        .maybeSingle()
-
-      if (error) throw error
-
-      setActiveRide((current) =>
-        current
-          ? {
-              ...current,
-              ...(data ?? {}),
-              status: 'cancelled',
-              cancel_reason: data?.cancel_reason ?? cancelReason,
-            }
-          : current,
-      )
+      // cancel_ride records the reason and closes the ride server-side.
+      await cancelRide(activeRideId, cancelReason)
+      setActiveRide(await getRide(activeRideId))
     } catch (error) {
-      setErrorMessage(error?.message || 'Could not cancel the ride. Please try again.')
+      setErrorMessage(describeApiError(error))
     } finally {
       setCanceling(false)
     }
@@ -290,7 +311,7 @@ export default function Rider() {
   // Re-booking from a cancelled ride keeps every detail and books straight away.
   function handleRebook() {
     setErrorMessage('')
-    bookRide(pickup, drop)
+    handleBookRide(pickup, drop)
   }
 
   function startNewBooking() {
@@ -441,7 +462,7 @@ export default function Rider() {
                   Ride Start PIN
                 </p>
                 <p className="mt-2 text-center font-mono text-4xl font-black tracking-[0.3em] text-slate-900">
-                  {activeRide.pin}
+                  {pin}
                 </p>
                 <p className="mt-2 text-center text-xs font-medium text-amber-800">
                   Share this PIN only when you board
@@ -514,8 +535,7 @@ export default function Rider() {
                 </div>
 
                 <p className="mt-2 text-[11px] text-slate-500">
-                  {rideVehicle.label} · {Number(activeRide.distance_km ?? 0).toFixed(1)} km · PIN{' '}
-                  {activeRide.pin} verified
+                  {rideVehicle.label} · {Number(activeRide.distance_km ?? 0).toFixed(1)} km
                 </p>
 
                 <button
@@ -635,7 +655,7 @@ export default function Rider() {
             <div>
               <button
                 type="button"
-                onClick={() => bookRide()}
+                onClick={() => handleBookRide()}
                 disabled={!canBook}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
