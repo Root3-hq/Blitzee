@@ -118,14 +118,8 @@ function App() {
                   </RequireAuth>
                 }
               />
-              <Route
-                path="/track/:rideId"
-                element={
-                  <RequireAuth>
-                    <TrackRide />
-                  </RequireAuth>
-                }
-              />
+              {/* Public on purpose: a shared trip link opens without a login. */}
+              <Route path="/track/:rideId" element={<TrackRide />} />
             </Routes>
           </main>
         </div>
