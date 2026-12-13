@@ -20,6 +20,7 @@ import Co2Badge from '../components/Co2Badge.jsx'
 import FareCard from '../components/FareCard.jsx'
 import LiveMap from '../components/LiveMap.jsx'
 import LocationSearch from '../components/LocationSearch.jsx'
+import RideChatBox from '../components/RideChatBox.jsx'
 import RideHistoryCard from '../components/RideHistoryCard.jsx'
 import SafetyShield from '../components/SafetyShield.jsx'
 import SharedRideCard from '../components/SharedRideCard.jsx'
@@ -31,6 +32,7 @@ import {
   getPin,
   getProfile,
   getRide,
+  listRiderActiveRides,
   updateProfile,
 } from '../lib/api.js'
 import { useAuth } from '../lib/auth.js'
@@ -71,8 +73,6 @@ function formatRupees(amount) {
   return `₹${rupee.format(Math.round(Number(amount) || 0))}`
 }
 
-// Straight-line distance, used as the fallback when the routing service cannot
-// answer (and as the instant estimate while the request is in flight).
 function haversineKm(from, to) {
   if (!from || !to) return 0
   const toRadians = (degrees) => (degrees * Math.PI) / 180
@@ -90,8 +90,6 @@ function routeKeyFor(pickup, drop) {
   return `${pickup.lat},${pickup.lng}->${drop.lat},${drop.lng}`
 }
 
-// The drivers table is shared with the driver console, so read a few common
-// column spellings instead of hard-failing on one naming choice.
 function readDriverFields(row) {
   if (!row) return null
   return {
@@ -104,12 +102,12 @@ function readDriverFields(row) {
 
 export default function Rider() {
   const { user } = useAuth()
+  const [rideTab, setRideTab] = useState('active')
   const [riderName, setRiderName] = useState(DEFAULT_RIDER_NAME)
   const [profileName, setProfileName] = useState('')
   const [pickup, setPickup] = useState(null)
   const [drop, setDrop] = useState(null)
 
-  // EV first: the eco options are the cheapest CO₂ per trip.
   const [vehicleType, setVehicleType] = useState('ev_auto')
   const [isShared, setIsShared] = useState(false)
   // Women's Safe-Split Shield: the She-Pool switches on with Ride-Split.
@@ -131,8 +129,6 @@ export default function Rider() {
   const routeKey = routeKeyFor(pickup, drop)
   const straightLineKm = useMemo(() => haversineKm(pickup, drop), [pickup, drop])
 
-  // Route state is keyed by the pickup/drop pair, so switching a pin instantly
-  // falls back to the straight-line estimate instead of showing a stale route.
   const routeReady = Boolean(routeKey) && routeState.key === routeKey
   const routeCoords = routeReady ? routeState.coords : []
   const routeKm = routeReady ? routeState.distanceKm : null
@@ -144,6 +140,39 @@ export default function Rider() {
   const driverId = activeRide?.driver_id ?? null
   const driverInfo = driverRecord.id === driverId ? readDriverFields(driverRecord.row) : null
   const vehicle = VEHICLE_META[vehicleType] ?? VEHICLE_META.auto
+
+  // Restore any ongoing active ride on page load
+  useEffect(() => {
+    if (!user?.id) return undefined
+    let cancelled = false
+
+    listRiderActiveRides()
+      .then((rows) => {
+        if (cancelled) return
+        const current = rows?.[0] ?? null
+        if (!current) return
+        setActiveRide(current)
+        if (current.pickup_lat != null && current.pickup_lng != null) {
+          setPickup({
+            lat: current.pickup_lat,
+            lng: current.pickup_lng,
+            name: current.pickup_name,
+          })
+        }
+        if (current.drop_lat != null && current.drop_lng != null) {
+          setDrop({
+            lat: current.drop_lat,
+            lng: current.drop_lng,
+            name: current.drop_name,
+          })
+        }
+      })
+      .catch(() => {})
+
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
 
   // 1. Road route + distance whenever both pins are chosen.
   useEffect(() => {
@@ -164,7 +193,6 @@ export default function Rider() {
           distanceKm: Number.isFinite(km) && km > 0 ? km : null,
         })
       } catch {
-        // Routing unavailable: keep the straight-line fallback.
         if (cancelled) return
         setRouteState({ key, coords: [], distanceKm: null })
       }
@@ -189,9 +217,7 @@ export default function Rider() {
           current === DEFAULT_RIDER_NAME ? profile.full_name || current : current,
         )
       })
-      .catch(() => {
-        // No profile row yet: the auth trigger creates one on first sign-up.
-      })
+      .catch(() => {})
 
     return () => {
       cancelled = true
@@ -282,7 +308,6 @@ export default function Rider() {
         setProfileName(trimmed)
       }
 
-      // book_ride prices the ride, issues the start PIN and stores both.
       const created = await bookRide({
         pickup: from,
         drop: to,
@@ -294,6 +319,7 @@ export default function Rider() {
 
       setDriverRecord({ id: null, row: null })
       setActiveRide(created)
+      setRideTab('active')
     } catch (error) {
       setErrorMessage(describeApiError(error))
     } finally {
@@ -309,17 +335,23 @@ export default function Rider() {
 
     const cancelReason = 'Cancelled by rider before a driver accepted'
     try {
-      // cancel_ride records the reason and closes the ride server-side.
       await cancelRide(activeRideId, cancelReason)
       setActiveRide(await getRide(activeRideId))
     } catch (error) {
+      const latest = await getRide(activeRideId).catch(() => null)
+      if (latest && (latest.rider_id ?? latest.user_id) !== user?.id) {
+        setActiveRide(null)
+        return
+      }
+      if (latest && latest.status !== activeRide?.status) {
+        setActiveRide(latest)
+      }
       setErrorMessage(describeApiError(error))
     } finally {
       setCanceling(false)
     }
   }
 
-  // Re-booking from a cancelled ride keeps every detail and books straight away.
   function handleRebook() {
     setErrorMessage('')
     handleBookRide(pickup, drop)
@@ -350,17 +382,50 @@ export default function Rider() {
     setActiveRide(null)
     setDriverRecord({ id: null, row: null })
     setErrorMessage('')
+    setRideTab('active')
   }
 
   const rideVehicle = activeRide ? VEHICLE_META[activeRide.vehicle_type] ?? vehicle : vehicle
   const RideVehicleIcon = rideVehicle.Icon
   const rideStatus = activeRide?.status ?? ''
+  const hasOngoingRide =
+    rideStatus === 'requested' || rideStatus === 'accepted' || rideStatus === 'in_progress'
   const canBook = Boolean(pickup && drop) && !booking
 
   return (
     <section className="grid gap-6 lg:grid-cols-[minmax(0,400px)_minmax(0,1fr)]">
       <div className="flex flex-col gap-4">
-        {activeRide ? (
+        <div className="flex gap-1.5 rounded-2xl border border-slate-200 bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setRideTab('active')}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-bold transition ${
+              rideTab === 'active'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {hasOngoingRide && (
+              <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+            )}
+            Active Rides
+          </button>
+          <button
+            type="button"
+            onClick={() => setRideTab('history')}
+            className={`flex-1 rounded-xl py-2 text-xs font-bold transition ${
+              rideTab === 'history'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Ride History
+          </button>
+        </div>
+
+        {rideTab === 'history' ? (
+          <RideHistoryCard />
+        ) : activeRide ? (
           <>
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex items-start justify-between gap-3">
@@ -462,7 +527,7 @@ export default function Rider() {
             )}
 
             {(rideStatus === 'accepted' || rideStatus === 'in_progress') && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                   Your driver
                 </p>
@@ -742,8 +807,6 @@ export default function Rider() {
                 </p>
               )}
             </div>
-
-            <RideHistoryCard />
           </>
         )}
       </div>

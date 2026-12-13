@@ -139,3 +139,121 @@ export function describeApiError(error) {
 
   return message || 'Something went wrong. Please try again.'
 }
+// Active Rides, Driver History, Live Chat & Direct Call Contacts
+export const listRiderActiveRides = async () => {
+  const { data } = await supabase.auth.getUser()
+  if (!data?.user) return []
+  const rows = await run(
+    from('rides')
+      .select('*')
+      .in('status', ['requested', 'accepted', 'in_progress'])
+      .order('created_at', { ascending: false })
+      .limit(20),
+  )
+  return (rows ?? [])
+    .filter((ride) => (ride.rider_id ?? ride.user_id) === data.user.id)
+    .slice(0, 1)
+}
+
+export const listDriverRideHistory = (driverId) =>
+  run(
+    from('rides')
+      .select('*')
+      .eq('driver_id', driverId)
+      .in('status', ['completed', 'cancelled'])
+      .order('created_at', { ascending: false })
+      .limit(30),
+  )
+
+export const fetchRideMessages = (rideId) =>
+  run(
+    from('ride_messages')
+      .select('*')
+      .eq('ride_id', rideId)
+      .order('created_at', { ascending: true }),
+  )
+
+export const sendRideMessage = async ({ rideId, senderRole, senderName, body }) => {
+  const text = String(body ?? '').trim()
+  if (!text) return null
+  const { data } = await supabase.auth.getUser()
+  if (!data?.user) throw new Error('Sign in required to send messages')
+  return run(
+    from('ride_messages')
+      .insert({
+        ride_id: rideId,
+        sender_id: data.user.id,
+        sender_role: senderRole,
+        sender_name: senderName || (senderRole === 'driver' ? 'Driver' : 'Rider'),
+        body: text,
+      })
+      .select()
+      .single(),
+  )
+}
+
+export const subscribeRideMessages = (rideId, onInsert) => {
+  const channel = supabase
+    .channel(`ride-chat-${rideId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'ride_messages',
+        filter: `ride_id=eq.${rideId}`,
+      },
+      (payload) => {
+        if (payload?.new) onInsert(payload.new)
+      },
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}
+
+export const upsertRideContact = async (rideId, role, phone) => {
+  const cleaned = String(phone ?? '').trim()
+  if (!rideId || !cleaned) return null
+  const { data } = await supabase.auth.getUser()
+  if (!data?.user) return null
+  return run(
+    from('ride_contacts').upsert(
+      {
+        ride_id: rideId,
+        role,
+        user_id: data.user.id,
+        phone: cleaned,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'ride_id,role' },
+    ),
+  )
+}
+
+export const fetchRideContacts = (rideId) =>
+  run(from('ride_contacts').select('*').eq('ride_id', rideId))
+
+export const subscribeRideContacts = (rideId, onChange) => {
+  const channel = supabase
+    .channel(`ride-contacts-${rideId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'ride_contacts',
+        filter: `ride_id=eq.${rideId}`,
+      },
+      (payload) => {
+        if (payload?.new) onChange(payload.new)
+      },
+    )
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}
